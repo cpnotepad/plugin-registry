@@ -1,123 +1,223 @@
 # SPDX-License-Identifier: MIT
-import copy,json,os,tempfile,unittest
+import base64,copy,hashlib,json,os,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request
 import registry as r
 
-def fixture(owner="alice", vers="1.0.0"):
-    pid=f"{owner}-sample"
-    data=r.canon({"id":pid,"name":"Sample","version":vers,"format":"notepadcp-plugin","permissions":["commands"],
-                  "commands":[{"id":pid+"-upper","name":"Upper","action":{"op":"uppercase"}}]})
-    meta={"id":pid,"name":"Sample","description":"Example","version":vers,"license":"MIT","sdk":1,
-          "min_app":"0.3.5","max_app_exclusive":None,"platforms":["all"],
-          "source":f"https://github.com/{owner}/sample/releases/download/v{vers}/{pid}.json","size":len(data),"sha256":r.sha(data)}
-    return meta,data
+COMMIT="a"*40
+REPO="alice/sample"
+UID=42
+LICENSE=b"Example MIT notice retained in this mocked fixture"
+LICENSE_BLOB=hashlib.sha1(b"blob "+str(len(LICENSE)).encode()+b"\0"+LICENSE).hexdigest()
+def issue(repo=REPO,tag=None,asset=None,number=1):
+    return {"number":number,"state":"open","user":{"login":repo.split("/")[0],"id":UID,"type":"User"},
+            "labels":[{"name":"plugin-submission"}],"body":"### GitHub repository\n\nhttps://github.com/"+repo+
+                "\n\n### Release tag\n\n"+(tag or "_No response_")+"\n\n### Plugin JSON filename\n\n"+(asset or "_No response_")}
 
-def issue(meta,owner="alice",number=1):
-    values=(meta["id"],meta["name"],meta["description"],meta["version"],meta["license"],str(meta["sdk"]),
-            meta["min_app"],meta["max_app_exclusive"] or "_No response_",", ".join(meta["platforms"]),
-            meta["source"].split("/releases/download/")[0],meta["source"],meta["sha256"],str(meta["size"]),
-            "\n".join(r.CONFIRMATIONS))
-    body="\n\n".join("### "+heading+"\n\n"+value for heading,value in zip(r.FORM_FIELDS,values))
-    return {"number":number,"state":"open","user":{"login":owner},"labels":[{"name":"plugin-submission"}],"body":body}
+def make_asset(repo,tag,name,data,asset_id):
+    return {"id":asset_id,"name":name,"state":"uploaded","size":len(data),"digest":"sha256:"+r.sha(data),
+        "browser_download_url":f"https://github.com/{repo}/releases/download/{tag}/{name}","download_count":0,
+        "created_at":"2026-01-01","updated_at":"2026-01-01"}
+
+def mock_source(repo=REPO,tag="v1.0.0",owner_id=UID,asset_name="distribution.json",sidecar=True):
+    owner=repo.split("/")[0];pid=owner+"-sample";vers=tag.removeprefix("v")
+    data=r.canon({"id":pid,"name":"Sample","version":vers,"format":"notepadcp-plugin","permissions":["commands"],
+                 "commands":[{"id":pid+"-upper","name":"Upper","action":{"op":"uppercase"}}]})
+    metadata=r.canon({"schema":1,"id":pid,"sdk":1,"min_app":"0.3.6","platforms":["all"],"description":"Sample transform"})
+    package=make_asset(repo,tag,asset_name,data,100)
+    meta_asset=make_asset(repo,tag,pid+".marketplace.json",metadata,101)
+    assets=[package]+([meta_asset] if sidecar else [])
+    details={"id":10,"tag_name":tag,"draft":False,"prerelease":False,"published_at":"2026-01-01",
+             "html_url":f"https://github.com/{repo}/releases/tag/{tag}","assets":assets}
+    repo_info={"id":51,"full_name":repo,"private":False,"visibility":"public","description":"A plugin",
+              "owner":{"login":owner,"id":owner_id,"type":"User"}}
+    pinned_license={"license":{"spdx_id":"MIT"},"sha":LICENSE_BLOB,"type":"file","encoding":"base64","size":len(LICENSE),"content":base64.b64encode(LICENSE).decode()}
+    url_data={package["browser_download_url"]:data,meta_asset["browser_download_url"]:metadata}
+    def api(name,path="",limit=r.MAX_API):
+        if name.lower()!=repo.lower():raise AssertionError("wrong repo")
+        if not path:return copy.deepcopy(repo_info)
+        if path in ("releases/latest","releases/tags/"+tag):return copy.deepcopy(details)
+        if path=="git/ref/tags/"+tag:return {"ref":"refs/tags/"+tag,"object":{"type":"commit","sha":COMMIT}}
+        if path=="license?ref="+COMMIT:return copy.deepcopy(pinned_license)
+        if path=="contents/notepadcp-marketplace.json?ref="+COMMIT:
+            if sidecar is None:
+                return {"type":"file","path":"notepadcp-marketplace.json","encoding":"base64","size":len(metadata),"content":base64.b64encode(metadata).decode(),
+                        "sha":hashlib.sha1(b"blob "+str(len(metadata)).encode()+b"\0"+metadata).hexdigest()}
+            raise HTTPError(path,404,"",{},None)
+        raise AssertionError("unexpected path "+path)
+    def request(url,limit,*args,**kwargs):
+        assert limit<=r.MAX_PACKAGE,"unbounded fetch"
+        if url not in url_data:raise AssertionError("unexpected download")
+        return url_data[url]
+    return repo_info,details,pinned_license,url_data,api,request
+
+def resolve_fixture(**kwargs):
+    source=mock_source(**kwargs);_,_,_,_,api,request=source
+    with patch.object(r,"public_api",side_effect=api),patch.object(r,"request_bytes",side_effect=request):
+        payload,data,license_bytes=r.resolve(r.parse_issue(issue(repo=kwargs.get("repo",REPO))))
+    return payload,data,license_bytes
 
 class RegistryTests(unittest.TestCase):
-    def test_submission_binding(self):
-        meta,_=fixture()
-        owner,accepted,digest=r.parse_issue(issue(meta))
-        self.assertEqual(owner,"alice");self.assertEqual(accepted,meta)
-        self.assertNotEqual(digest,r.parse_issue(issue(meta,number=2))[2])
-        rendered=issue(meta);rendered["body"]=rendered["body"].replace("- [x]","- [X]")
-        self.assertEqual(digest,r.parse_issue(rendered)[2])
-        edited=meta|{"description":"different"}
-        self.assertNotEqual(digest,r.parse_issue(issue(edited))[2])
-        bad=issue(meta);bad["body"]+="\nexecute me"
-        with self.assertRaises(ValueError):r.parse_issue(bad)
-        with self.assertRaises(ValueError):r.parse_issue(issue(meta,owner="bob"))
-        normal=issue(meta);normal["labels"]=[]
-        with self.assertRaises(ValueError):r.parse_issue(normal)
-        injected=issue(meta);injected["body"]=injected["body"].replace("### Version","### Official\n\ntrue\n\n### Version")
-        with self.assertRaises(ValueError):r.parse_issue(injected)
-        unchecked=issue(meta);unchecked["body"]=unchecked["body"].replace("- [x]","- [ ]",1)
-        with self.assertRaises(ValueError):r.parse_issue(unchecked)
-        with self.assertRaises(ValueError):r.strict_json('{"id":1,"id":2}')
-
-    def test_metadata_rejects_unsafe_values(self):
-        meta,_=fixture()
+    def test_minimal_form_and_ordinary_issue(self):
+        sub=r.parse_issue(issue())
+        self.assertEqual((sub["repo"],sub["tag"],sub["asset"]),(REPO,None,None))
+        self.assertEqual(r.parse_issue(issue(tag="v1.0.0",asset="distribution.json"))["asset"],"distribution.json")
+        optional=issue();optional["body"]="### GitHub repository\n\nhttps://github.com/alice/sample"
+        self.assertIsNone(r.parse_issue(optional)["tag"])
         for changes in [
-            {"source":"https://127.0.0.1/test.json"},{"source":"https://github.com@evil.test/file"},
-            {"source":"https://github.com/alice/sample/releases/download/v1.0.0/../alice-sample.json"},
-            {"source":"https://github.com/bob/sample/releases/download/v1.0.0/alice-sample.json"},
-            {"id":"notepadcp-core-themes"},{"license":"unknown"},{"version":"01.0.0"},
-            {"size":r.MAX_PACKAGE+1},{"sha256":"f"*63},{"platforms":["all","linux-x86_64"]},
-            {"sdk":True},{"min_app":"1.1.0","max_app_exclusive":"1.0.0"},{"unknown":"field"},{"official":True},
+            {"labels":[]},{"pull_request":{}|{"url":"anything"}},
+            {"body":"### GitHub repository\n\nhttps://github.com/alice/sample\n### Official\ntrue"},
+            {"body":"### GitHub repository\n\nhttps://github.com@evil.test/alice/sample"},
+            {"body":"### GitHub repository\n\nhttps://github.com/bob/sample"},
+            {"body":issue(asset="../x.json")["body"]},{"body":issue(tag="v1.0.0-beta")["body"]},
         ]:
-            with self.subTest(changes=changes),self.assertRaises(ValueError):r.validate_metadata(meta|changes,"alice")
+            with self.subTest(changes=changes),self.assertRaises(ValueError):r.parse_issue(issue()|changes)
+        with self.assertRaises(ValueError):r.strict_json(b'{"id":1,"id":2}')
+        with self.assertRaises(UnicodeError):r.strict_json('{"id":1}'.encode("utf-16"))
 
-    def test_artifact_integrity(self):
-        meta,data=fixture()
-        r.verify_artifact(meta,data)
-        for altered in [data+b" ",data.replace(b"uppercase",b"lowercase"),b"PK\x03\x04"]:
-            with self.assertRaises(ValueError):r.verify_artifact(meta,altered)
-        other=data.replace(b"Sample",b"Rogue!")
-        with self.assertRaises(ValueError):r.verify_artifact(meta|{"sha256":r.sha(other),"size":len(other)},other)
+    def test_auto_resolution_and_alternative_asset_name(self):
+        payload,data,license_bytes=resolve_fixture(tag="1.0.0")
+        self.assertEqual(payload["metadata"]["source"],"https://github.com/alice/sample/releases/download/1.0.0/distribution.json")
+        self.assertEqual(payload["metadata"]["sha256"],r.sha(data))
+        self.assertEqual(payload["metadata"]["license"],"MIT")
+        self.assertEqual(payload["pin"]["commit"],COMMIT)
+        self.assertEqual(payload["pin"]["asset"]["asset_id"],100)
+        self.assertEqual(payload["pin"]["license_sha256"],r.sha(license_bytes))
+        # Same input and report generation is idempotent, a new report is not.
+        self.assertEqual(r.approval_digest(payload,"11"),r.approval_digest(payload,"11"))
+        self.assertNotEqual(r.approval_digest(payload,"11"),r.approval_digest(payload,"12"))
+        self.assertIn("/approve ",r.report_body(payload,"11"))
 
-    def test_version_and_revoke(self):
-        meta,data=fixture()
-        with tempfile.TemporaryDirectory() as directory,patch.object(r,"ROOT",Path(directory)):
-            (r.ROOT/"index.json").write_text('{"schema":1,"plugins":[]}')
-            empty=r.check_index();entry=r.candidate(empty,"alice",meta)
-            r.commit_candidate(empty,entry,data)
-            current=r.check_index()
-            self.assertEqual(len(current["plugins"]),1)
-            self.assertIsNone(r.candidate(current,"alice",meta))
-            with self.assertRaises(ValueError):r.candidate(current,"alice",meta|{"description":"changed"})
-            with self.assertRaises(ValueError):r.candidate(current,"bob",meta)
-            upgraded,new_bytes=fixture(vers="1.1.0")
-            updated=r.candidate(current,"alice",upgraded)
-            r.commit_candidate(current,updated,new_bytes)
-            self.assertEqual((r.ROOT/"artifacts/alice-sample/1.0.0.json").read_bytes(),data)
-            current=r.check_index()
-            with self.assertRaises(ValueError):r.candidate(current,"alice",meta)
-            current["plugins"][0]["status"]="revoked"
-            (r.ROOT/"index.json").write_bytes(r.canon(current))
-            self.assertEqual(r.check_index()["plugins"][0]["status"],"revoked")
-            with self.assertRaises(ValueError):r.candidate(current,"alice",upgraded)
+    def test_pinned_metadata_file_fallback_and_missing_metadata(self):
+        payload,_,_=resolve_fixture(sidecar=None)
+        self.assertEqual(payload["pin"]["marketplace_metadata"]["source_file"],"notepadcp-marketplace.json")
+        with self.assertRaisesRegex(ValueError,"marketplace.json"):
+            resolve_fixture(sidecar=False)
 
-    def test_official_is_registry_owned_not_submitter_metadata(self):
-        meta,data=fixture()
-        empty={"schema":1,"plugins":[]}
-        self.assertFalse(r.candidate(empty,"alice",meta)["official"])
-        with self.assertRaises(ValueError):
-            r.validate_metadata(meta|{"official":True},"alice")
-        official,artifact=fixture(owner=r.OWNER)
-        entry=r.candidate(empty,r.OWNER,official)
-        self.assertTrue(entry["official"])
-        with tempfile.TemporaryDirectory() as directory,patch.object(r,"ROOT",Path(directory)):
-            (r.ROOT/"index.json").write_bytes(r.canon(empty))
-            r.commit_candidate(empty,r.candidate(empty,"alice",meta),data)
-            current=r.check_index()
-            current["plugins"][0]["official"]=True
-            (r.ROOT/"index.json").write_bytes(r.canon(current))
-            with self.assertRaises(ValueError):r.check_index()
-    def test_approval_identity_and_live_edit(self):
-        meta,_=fixture()
-        submitted=issue(meta);digest=r.parse_issue(submitted)[2]
-        event={"action":"created","sender":{"login":r.OWNER},"issue":submitted,
-               "comment":{"id":7,"user":{"login":r.OWNER},"body":"/approve "+digest}}
-        env={"GITHUB_REPOSITORY":r.REPO,"GITHUB_REF":"refs/heads/main",
-             "GITHUB_ACTOR":r.OWNER,"GITHUB_TRIGGERING_ACTOR":r.OWNER}
+    def test_private_transfer_draft_and_license_rejection(self):
+        for mutate,problem in [
+            (lambda repo,rel,lic:repo.update(private=True,visibility="private"),"public"),
+            (lambda repo,rel,lic:repo["owner"].update(id=99),"ownership"),
+            (lambda repo,rel,lic:rel.update(draft=True),"published stable"),
+            (lambda repo,rel,lic:rel.update(prerelease=True),"published stable"),
+            (lambda repo,rel,lic:lic.update(license={"spdx_id":"NOASSERTION"}),"SPDX"),
+        ]:
+            repo,rel,lic,_,api,request=mock_source()
+            mutate(repo,rel,lic)
+            with patch.object(r,"public_api",side_effect=api),patch.object(r,"request_bytes",side_effect=request),self.assertRaisesRegex(ValueError,problem):
+                r.resolve(r.parse_issue(issue()))
+
+    def test_ambiguous_asset_and_artifact_hash_rejection(self):
+        repo,rel,lic,data,api,request=mock_source()
+        extra=make_asset(REPO,"v1.0.0","second.json",next(iter(data.values())),103)
+        rel["assets"].append(extra);data[extra["browser_download_url"]]=next(iter(data.values()))
+        with patch.object(r,"public_api",side_effect=api),patch.object(r,"request_bytes",side_effect=request):
+            with self.assertRaisesRegex(ValueError,"multiple valid"):r.resolve(r.parse_issue(issue()))
+            payload,_,_=r.resolve(r.parse_issue(issue(asset="distribution.json")))
+            self.assertEqual(payload["pin"]["asset"]["filename"],"distribution.json")
+        del rel["assets"][-1]
+        rel["assets"][0]["digest"]="sha256:"+"0"*64
+        with patch.object(r,"public_api",side_effect=api),patch.object(r,"request_bytes",side_effect=request),self.assertRaisesRegex(ValueError,"SHA-256"):
+            r.resolve(r.parse_issue(issue()))
+
+    def test_source_or_asset_change_invalidates_review(self):
+        payload,_,_=resolve_fixture()
+        digest=r.approval_digest(payload,"15")
+        for key,value in [("commit","b"*40),("release_id",11),("repository_id",55)]:
+            changed=copy.deepcopy(payload);changed["pin"][key]=value
+            self.assertNotEqual(digest,r.approval_digest(changed,"15"))
+        changed=copy.deepcopy(payload);changed["pin"]["asset"]["asset_id"]=555
+        self.assertNotEqual(digest,r.approval_digest(changed,"15"))
+        changed=copy.deepcopy(payload);changed["submission"]["input_sha256"]="f"*64
+        self.assertNotEqual(digest,r.approval_digest(changed,"15"))
+
+    def test_bot_report_identity_and_actual_approval(self):
+        payload,data,notice=resolve_fixture();sub=payload["submission"];gen="21"
+        digest=r.approval_digest(payload,gen)
+        comment={"id":7,"body":"/approve "+digest,"user":{"login":r.OWNER},"issue_url":f"https://api.github.com/repos/{r.REPO}/issues/1"}
+        event={"action":"created","sender":{"login":r.OWNER},"comment":comment,"issue":issue()}
+        env={"GITHUB_REPOSITORY":r.REPO,"GITHUB_REF":"refs/heads/main","GITHUB_ACTOR":r.OWNER,"GITHUB_TRIGGERING_ACTOR":r.OWNER}
+        good_bot={"id":88,"body":r.report_body(payload,gen),"issue_url":comment["issue_url"],"user":{"login":"github-actions[bot]","id":r.BOT_ID,"type":"Bot"}}
+        forged=copy.deepcopy(good_bot);forged["user"]["id"]=999
+        def api(path,*a,**kw):
+            if path=="issues/1":return issue()
+            if path=="issues/comments/7":return comment
+            if path.startswith("issues/1/comments?"):return [forged,good_bot]
+            raise AssertionError(path)
         with patch.dict(os.environ,env,clear=True):
             self.assertEqual(r.authorized_event(event),(1,7,digest))
-            forged=copy.deepcopy(event);forged["sender"]["login"]="alice"
-            with self.assertRaises(ValueError):r.authorized_event(forged)
             with patch.dict(os.environ,{"GITHUB_TRIGGERING_ACTOR":"alice"}),self.assertRaises(ValueError):r.authorized_event(event)
-        comment=event["comment"]|{"issue_url":f"https://api.github.com/repos/{r.REPO}/issues/1"}
-        with patch.object(r,"api",side_effect=[submitted,comment]):
-            self.assertEqual(r.current_approval(1,7,digest),("alice",meta))
-        with patch.object(r,"api",side_effect=[issue(meta|{"description":"edited"}),comment]),self.assertRaises(ValueError):
-            r.current_approval(1,7,digest)
-        with patch.object(r,"api",side_effect=[submitted,comment|{"body":"/approve "+"f"*64}]),self.assertRaises(ValueError):
-            r.current_approval(1,7,digest)
+            with patch.object(r,"api",side_effect=api),patch.object(r,"resolve",return_value=(payload,data,notice)):
+                self.assertEqual(r.current_approval(1,7,digest),(payload,data,notice,gen))
+                changed=copy.deepcopy(payload);changed["pin"]["asset"]["asset_id"]+=1
+                with patch.object(r,"resolve",return_value=(changed,data,notice)),self.assertRaisesRegex(ValueError,"changed"):
+                    r.current_approval(1,7,digest)
+                with tempfile.TemporaryDirectory() as directory,patch.object(r,"ROOT",Path(directory)):
+                    (r.ROOT/"index.json").write_bytes(r.canon({"schema":1,"plugins":[]}))
+                    receipt=r.ROOT/"receipt.json"
+                    r.prepare_approval(event,receipt)
+                    self.assertTrue(receipt.exists())
+                    entry=r.check_index()["plugins"][0]
+                    self.assertFalse(entry["official"])
+                    self.assertEqual(r.license_path(entry).read_bytes(),notice)
+                    self.assertEqual(r.preserved_provenance(entry)["digest"],digest)
+                    r.prepare_approval(event,receipt) # idempotent
+                    with patch.object(r,"resolve",return_value=(changed,data,notice)),self.assertRaises(ValueError):
+                        r.guard(event,receipt)
+                    r.license_path(entry).write_bytes(b"tamper")
+                    with self.assertRaisesRegex(ValueError,"license mismatch"):r.check_index()
 
+    def test_registry_marker_and_version_policy(self):
+        payload,data,notice=resolve_fixture(repo="cpnotepad/sample");meta=payload["metadata"]
+        empty={"schema":1,"plugins":[]}
+        entry=r.candidate(empty,"cpnotepad",meta)
+        self.assertTrue(entry["official"])
+        with self.assertRaises(ValueError):r.validate_metadata(meta|{"official":True},"cpnotepad")
+        with tempfile.TemporaryDirectory() as directory,patch.object(r,"ROOT",Path(directory)):
+            (r.ROOT/"index.json").write_bytes(r.canon(empty));g="7"
+            r.commit_candidate(empty,entry,data,{"generation":g,"digest":r.approval_digest(payload,g),"candidate":payload},notice)
+            index=r.check_index()
+            self.assertIsNone(r.candidate(index,"cpnotepad",meta))
+            with self.assertRaises(ValueError):r.candidate(index,"cpnotepad",meta|{"description":"changed"})
+            with self.assertRaises(ValueError):r.candidate(index,"alice",meta)
+            index["plugins"][0]["status"]="revoked";(r.ROOT/"index.json").write_bytes(r.canon(index))
+            with self.assertRaises(ValueError):r.candidate(r.check_index(),"cpnotepad",meta)
+            index["plugins"][0]["official"]=False;(r.ROOT/"index.json").write_bytes(r.canon(index))
+            with self.assertRaises(ValueError):r.check_index()
+
+    def test_redirect_restrictions_token_not_sent_to_asset(self):
+        api_req=Request("https://api.github.com/repos/alice/sample")
+        api_req.add_unredirected_header("Authorization","Bearer fake")
+        with self.assertRaises(ValueError):r.Redirect().redirect_request(api_req,None,302,"Found",{},"https://release-assets.githubusercontent.com/x")
+        download=Request("https://github.com/alice/sample/releases/download/v1.0.0/p.json")
+        redirect=r.Redirect().redirect_request(download,None,302,"Found",{},"https://release-assets.githubusercontent.com/x")
+        self.assertFalse(redirect.has_header("Authorization"))
+        with self.assertRaises(ValueError):r.Redirect().redirect_request(download,None,302,"Found",{},"https://evil.test/x")
+        with self.assertRaises(ValueError):r.request_bytes("https://127.0.0.1/private",10)
+
+    def test_finalize_rechecks_remote_and_closes_only_after_publish(self):
+        payload,data,notice=resolve_fixture();sub=payload["submission"];gen="21";digest=r.approval_digest(payload,gen)
+        comment={"id":7,"body":"/approve "+digest,"user":{"login":r.OWNER},"issue_url":f"https://api.github.com/repos/{r.REPO}/issues/1"}
+        event={"action":"created","sender":{"login":r.OWNER},"comment":comment,"issue":issue()}
+        env={"GITHUB_REPOSITORY":r.REPO,"GITHUB_REF":"refs/heads/main","GITHUB_ACTOR":r.OWNER,"GITHUB_TRIGGERING_ACTOR":r.OWNER,"REGISTRY_COMMIT":COMMIT}
+        writes=[]
+        def api(path,method="GET",body=None,limit=r.MAX_API):
+            if method!="GET":writes.append((path,method,body));return {}
+            if path=="git/ref/heads/main":return {"object":{"sha":COMMIT}}
+            if path=="issues/1":return issue()
+            raise AssertionError(path)
+        with tempfile.TemporaryDirectory() as directory,patch.object(r,"ROOT",Path(directory)),patch.dict(os.environ,env,clear=True):
+            empty={"schema":1,"plugins":[]};(r.ROOT/"index.json").write_bytes(r.canon(empty))
+            entry=r.candidate(empty,sub["owner"],payload["metadata"])
+            r.commit_candidate(empty,entry,data,{"generation":gen,"digest":digest,"candidate":payload},notice)
+            receipt=r.ROOT/"receipt.json";receipt.write_bytes(r.canon({"number":1,"comment_id":7,"digest":digest,"generation":gen,"candidate":payload}))
+            with patch.object(r,"api",side_effect=api),patch.object(r,"live_approval",return_value=(sub,gen)),patch.object(r,"bot_comment",return_value=({"id":88},(gen,sub["input_sha256"],digest))):
+                r.finalize(event,receipt)
+                self.assertEqual(writes[-1],("issues/1","PATCH",{"state":"closed","state_reason":"completed"}))
+                self.assertIn(COMMIT,writes[0][2]["body"])
+            writes.clear()
+            with patch.object(r,"api",return_value={"object":{"sha":"b"*40}}),self.assertRaisesRegex(ValueError,"remote main"):r.finalize(event,receipt)
+            self.assertFalse(writes)
 if __name__=="__main__":unittest.main()

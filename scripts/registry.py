@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Validate inert submissions and mirror exactly a maintainer-approved artifact."""
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener
+from urllib.error import HTTPError, URLError
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "cpnotepad/plugin-registry"
@@ -18,6 +20,15 @@ OWNER = "cpnotepad"
 MAX_PACKAGE = 256 * 1024
 MAX_INDEX = 1024 * 1024
 MAX_ENTRIES = 512
+MAX_API = 4 * 1024 * 1024
+MAX_SIDECAR = 16 * 1024
+MAX_LICENSE = 128 * 1024
+MAX_RELEASE_ASSETS = 64
+MAX_DISCOVERY_JSON = 16
+GIT_SHA = re.compile(r"[0-9a-f]{40}")
+ASSET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.json")
+BOT_ID = 41898282
+REPORT = re.compile(r"<!-- notepadcp-review-v2 generation=([0-9]+) input=([a-f0-9]{64}) digest=([a-f0-9]{64}|none) -->")
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 IDENT = re.compile(r"[a-z][a-z0-9._-]{0,63}")
 PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
@@ -36,6 +47,7 @@ def require(ok, message):
         raise ValueError(message)
 
 def strict_json(data):
+    if isinstance(data,bytes):data=data.decode("utf-8")
     def pairs(items):
         result = {}
         for k, v in items:
@@ -79,78 +91,324 @@ def validate_metadata(meta, owner):
     require(isinstance(meta["sha256"],str) and HASH.fullmatch(meta["sha256"]), "invalid SHA-256")
     url = meta["source"]
     require(isinstance(url,str) and len(url) <= 300, "invalid source URL")
-    match = re.fullmatch(r"https://github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)/releases/download/v([0-9.]+)/([a-z0-9._-]+)\.json", url)
-    require(match and match[1].lower() == owner.lower() and PROJECT.fullmatch(match[2]) and match[2] not in (".","..") and match[3] == meta["version"] and match[4] == pid, "source must be the contributor's exact GitHub Release JSON URL")
+    match = re.fullmatch(r"https://github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)/releases/download/(v?[0-9.]+)/([A-Za-z0-9._-]+\.json)", url)
+    require(match and match[1].lower() == owner.lower() and PROJECT.fullmatch(match[2]) and match[3].removeprefix("v") == meta["version"] and ASSET_NAME.fullmatch(match[4]), "source must be the contributor's exact GitHub Release JSON URL")
     return meta
 
-FORM_FIELDS = (
-    "Plugin ID", "Plugin name", "Description", "Version", "License", "Plugin SDK version",
-    "Minimum NotepadCP version", "Maximum NotepadCP version (exclusive)", "Supported platforms",
-    "Source repository", "Release JSON asset URL", "SHA-256", "Artifact size (bytes)",
-    "Contributor confirmations",
-)
-CONFIRMATIONS = (
-    "- [x] I control the source repository and have permission to distribute this plugin.",
-    "- [x] The submitted JSON is the exact reviewed release asset and contains no secrets.",
-)
+FORM_FIELDS = ("GitHub repository", "Release tag", "Plugin JSON filename")
+
+def stable_tag(tag):
+    require(isinstance(tag,str) and len(tag)<=40,"use a stable release tag such as v1.0.0")
+    version(tag.removeprefix("v"))
+    return tag
+
+def repository_name(value):
+    require(isinstance(value,str) and len(value)<=170,"invalid GitHub repository")
+    match=re.fullmatch(r"https://github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)/?",value)
+    require(match and LOGIN.fullmatch(match[1]) and PROJECT.fullmatch(match[2]),"enter a public github.com/owner/repository URL")
+    return match[1]+"/"+match[2]
 
 def parse_issue(issue):
-    require(isinstance(issue,dict) and issue.get("state") == "open" and not issue.get("pull_request"), "not an open submission issue")
-    require(any(isinstance(label,dict) and label.get("name")=="plugin-submission" for label in issue.get("labels",[])), "not a plugin submission form")
-    number = issue.get("number")
-    require(type(number) is int and 0 < number <= 2**31, "invalid issue number")
-    owner = issue.get("user",{}).get("login")
-    body = issue.get("body") or ""
-    require(isinstance(body,str) and len(body.encode("utf-8")) <= 8192, "invalid issue body")
+    require(isinstance(issue,dict) and issue.get("state")=="open" and not issue.get("pull_request"),"not an open plugin submission")
+    require(any(isinstance(x,dict) and x.get("name")=="plugin-submission" for x in issue.get("labels",[])),"not a plugin submission form")
+    number=issue.get("number");user=issue.get("user",{});owner=user.get("login");uid=user.get("id")
+    require(type(number) is int and 0<number<=2**31 and isinstance(owner,str) and LOGIN.fullmatch(owner)
+            and type(uid) is int and uid>0 and user.get("type")=="User","invalid contributor identity")
+    body=issue.get("body") or ""
+    require(isinstance(body,str) and len(body.encode("utf-8"))<=4096,"invalid form body")
     parts=re.split(r"(?m)^### ([^\n]+)\n",body.replace("\r\n","\n"))
-    require(not parts[0].strip() and tuple(parts[1::2])==FORM_FIELDS, "use the exact plugin submission form fields")
-    values=dict(zip(parts[1::2],(value.strip() for value in parts[2::2])))
-    # GitHub forms can render checked boxes with either lowercase or uppercase X.
-    checked=tuple(re.sub(r"^- \[X\]", "- [x]",line.strip()) for line in values["Contributor confirmations"].splitlines() if line.strip())
-    require(checked==CONFIRMATIONS,"required contributor confirmations were not accepted")
-    require(re.fullmatch(r"[1-9][0-9]{0,4}",values["Plugin SDK version"]) and re.fullmatch(r"[1-9][0-9]{0,5}",values["Artifact size (bytes)"]),"SDK and size must be decimal integers")
-    artifact=values["Release JSON asset URL"]
-    require(artifact.split("/releases/download/")[0].lower()==values["Source repository"].lower(),"source repository does not match artifact")
-    maximum=values["Maximum NotepadCP version (exclusive)"]
-    if maximum in ("", "_No response_"):maximum=None
-    meta={"id":values["Plugin ID"],"name":values["Plugin name"],"description":values["Description"],
-          "version":values["Version"],"license":values["License"],"sdk":int(values["Plugin SDK version"]),
-          "min_app":values["Minimum NotepadCP version"],"max_app_exclusive":maximum,
-          "platforms":[item.strip() for item in values["Supported platforms"].split(",")],
-          "source":artifact,"size":int(values["Artifact size (bytes)"]),"sha256":values["SHA-256"]}
-    meta=validate_metadata(meta,owner)
-    owner=owner.lower()
-    digest=sha(canon({"issue":number,"owner":owner,"metadata":meta}))
-    return owner,meta,digest
+    fields=tuple(parts[1::2])
+    require(not parts[0].strip() and fields and fields[0]==FORM_FIELDS[0]
+            and fields==tuple(k for k in FORM_FIELDS if k in fields),"use the plugin submission form with only its three fields")
+    values=dict(zip(fields,(x.strip() for x in parts[2::2])))
+    repo=repository_name(values["GitHub repository"])
+    require(repo.split("/")[0].lower()==owner.lower(),"submit a repository owned by your own GitHub login")
+    def optional(key):
+        value=values.get(key,"")
+        return None if value in ("","_No response_") else value
+    tag=optional("Release tag");asset=optional("Plugin JSON filename")
+    if tag is not None:stable_tag(tag)
+    require(asset is None or ASSET_NAME.fullmatch(asset),"enter a single JSON asset filename, not a path or URL")
+    return {"number":number,"owner":owner.lower(),"owner_id":uid,"repo":repo.lower(),"tag":tag,"asset":asset,
+            "input_sha256":sha(body.replace("\r\n","\n").encode("utf-8"))}
 
 class Redirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        parts = urlsplit(newurl)
-        require(parts.scheme == "https" and parts.hostname in ("release-assets.githubusercontent.com","objects.githubusercontent.com")
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        parts=urlsplit(newurl)
+        require(req.full_url.startswith("https://github.com/") and parts.scheme=="https"
+                and parts.hostname in ("release-assets.githubusercontent.com","objects.githubusercontent.com")
                 and parts.port in (None,443) and not parts.username and not parts.password and not parts.fragment,
-                "unexpected download redirect")
-        require(not req.full_url.startswith("https://api.github.com/"), "API requests cannot redirect")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+                "unexpected HTTPS redirect")
+        return super().redirect_request(req,fp,code,msg,headers,newurl)
 
-def bounded_get(url, limit, api=False):
-    require((api and url.startswith("https://api.github.com/repos/"+REPO+"/")) or
-            (not api and url.startswith("https://github.com/")), "unexpected request target")
-    request = Request(url,headers={"User-Agent":"NotepadCP-Plugin-Registry","Accept":"application/vnd.github+json" if api else "application/octet-stream",
-                                   "Accept-Encoding":"identity"})
+def request_bytes(url,limit,*,api=False,method="GET",body=None):
+    parsed=urlsplit(url)
+    allowed="api.github.com" if api else "github.com"
+    require(parsed.scheme=="https" and parsed.hostname==allowed and parsed.port in (None,443)
+            and not parsed.username and not parsed.password and not parsed.fragment,"unexpected request target")
+    require(api or method=="GET","assets are read-only")
+    request=Request(url,method=method,data=canon(body) if body is not None else None,
+                    headers={"User-Agent":"NotepadCP-Plugin-Registry","Accept":"application/vnd.github+json" if api else "application/octet-stream",
+                             "Accept-Encoding":"identity","X-GitHub-Api-Version":"2022-11-28"})
     if api:
-        token = os.environ.get("GH_TOKEN")
-        require(token,"missing workflow token")
+        token=os.environ.get("GH_TOKEN");require(token,"missing workflow token")
         request.add_unredirected_header("Authorization","Bearer "+token)
-    with build_opener(Redirect()).open(request,timeout=30) as response:
-        require(response.status == 200 and response.headers.get("Content-Encoding","identity") == "identity", "unexpected download response")
-        length = response.headers.get("Content-Length")
-        require(length is None or (length.isdigit() and int(length) <= limit), "oversized response")
+        if body is not None:request.add_header("Content-Type","application/json")
+    with build_opener(Redirect()).open(request,timeout=20) as response:
+        require(response.status in (200,201) and response.headers.get("Content-Encoding","identity")=="identity","unexpected HTTP response")
+        length=response.headers.get("Content-Length")
+        require(length is None or (length.isdigit() and int(length)<=limit),"oversized response")
         data=response.read(limit+1)
     require(0<len(data)<=limit,"response length exceeds limit")
     return data
 
-def api(path):
-    return strict_json(bounded_get("https://api.github.com/repos/"+REPO+"/"+path,64*1024,True))
+def public_api(repo,path="",limit=MAX_API):
+    # All paths are constructed below from validated owner/repository names,
+    # numeric IDs, stable version tags, or 40-hex Git object pins.
+    require(repository_name("https://github.com/"+repo)==repo,"invalid API repository")
+    url="https://api.github.com/repos/"+repo+("/"+path if path else "")
+    return strict_json(request_bytes(url,limit,api=True))
+
+def api(path,method="GET",body=None,limit=MAX_API):
+    # Only the registry's own issue/comment endpoints may receive writes.
+    if method!="GET":
+        require(re.fullmatch(r"issues/[1-9][0-9]*/comments|issues/comments/[1-9][0-9]*|issues/[1-9][0-9]*",path),"invalid registry write endpoint")
+    return strict_json(request_bytes("https://api.github.com/repos/"+REPO+"/"+path,limit,api=True,method=method,body=body))
+
+def public_repository(sub):
+    repo=public_api(sub["repo"])
+    owner=repo.get("owner",{})
+    require(repo.get("private") is False and repo.get("visibility")=="public","repository must stay public")
+    name=repo.get("full_name")
+    require(isinstance(name,str) and name.lower()==sub["repo"] and repository_name("https://github.com/"+name)==name
+            and owner.get("login","").lower()==sub["owner"] and owner.get("id")==sub["owner_id"]
+            and owner.get("type")=="User" and type(repo.get("id")) is int and repo["id"]>0,"repository ownership changed or does not match submitter")
+    return repo
+
+def pinned_commit(repo,tag):
+    ref=public_api(repo,"git/ref/tags/"+stable_tag(tag))
+    require(ref.get("ref")=="refs/tags/"+tag,"release tag reference changed")
+    obj=ref.get("object",{})
+    for _ in range(5):
+        commit=obj.get("sha","")
+        require(isinstance(commit,str) and GIT_SHA.fullmatch(commit),"invalid Git object pin")
+        if obj.get("type")=="commit":return commit
+        require(obj.get("type")=="tag","release tag does not resolve to a commit")
+        obj=public_api(repo,"git/tags/"+commit).get("object",{})
+    raise ValueError("release tag cannot be resolved")
+
+def release_details(repo,requested):
+    release=public_api(repo,"releases/tags/"+stable_tag(requested) if requested else "releases/latest")
+    tag=stable_tag(release.get("tag_name"))
+    require((requested is None or requested==tag) and release.get("draft") is False and release.get("prerelease") is False
+            and type(release.get("id")) is int and release["id"]>0 and bool(release.get("published_at"))
+            and release.get("html_url")=="https://github.com/"+repo+"/releases/tag/"+tag,"choose a published stable release")
+    assets=release.get("assets")
+    require(isinstance(assets,list) and 0<len(assets)<=MAX_RELEASE_ASSETS and all(isinstance(a,dict) for a in assets),"release has no assets or exceeds discovery limit")
+    names=[a.get("name") for a in assets]
+    require(all(isinstance(n,str) for n in names) and len(set(names))==len(names),"release asset names are ambiguous")
+    return release,tag,assets
+
+def download_asset(repo,tag,asset,limit):
+    name=asset.get("name")
+    require(isinstance(name,str) and ASSET_NAME.fullmatch(name) and asset.get("state")=="uploaded"
+            and type(asset.get("id")) is int and asset["id"]>0 and type(asset.get("size")) is int and 0<asset["size"]<=limit,"invalid or oversized JSON release asset")
+    url="https://github.com/"+repo+"/releases/download/"+tag+"/"+name
+    require(asset.get("browser_download_url")==url,"release asset URL changed")
+    data=request_bytes(url,limit)
+    digest=sha(data);expected=asset.get("digest")
+    require(len(data)==asset["size"] and (expected is None or expected=="sha256:"+digest),"release asset size or GitHub SHA-256 mismatch")
+    return data,{"asset_id":asset["id"],"filename":name,"sha256":digest,"size":len(data),"github_digest":expected}
+
+def discover_manifest(repo,tag,assets,requested):
+    if requested:
+        choices=[a for a in assets if a.get("name")==requested]
+        require(len(choices)==1,"specified JSON asset was not found in this release")
+    else:
+        choices=[a for a in assets if ASSET_NAME.fullmatch(a["name"]) and not a["name"].endswith(".marketplace.json") and a["name"]!="notepadcp-marketplace.json"
+                 and type(a.get("size")) is int and 0<a["size"]<=MAX_PACKAGE]
+        require(len(choices)<=MAX_DISCOVERY_JSON,"too many JSON assets; specify the plugin JSON filename")
+    found=[]
+    for asset in choices:
+        data,pin=download_asset(repo,tag,asset,MAX_PACKAGE)
+        try: manifest=strict_json(data)
+        except (ValueError,UnicodeError):
+            if requested:raise ValueError("specified asset is not valid UTF-8 JSON")
+            continue
+        if not isinstance(manifest,dict) or manifest.get("format")!="notepadcp-plugin":
+            if requested:raise ValueError("specified JSON is not a portable NotepadCP plugin")
+            continue
+        required={k:manifest.get(k) for k in ("id","name","version")}
+        require(all(isinstance(v,str) for v in required.values()),"plugin manifest lacks ID, name or version")
+        verify_artifact(required|{"size":len(data),"sha256":sha(data)},data)
+        found.append((asset,manifest,data,pin))
+    require(found,"no valid portable plugin JSON asset found (ZIP/DLL are not supported)")
+    require(len(found)==1,"multiple valid plugin JSON assets; edit the issue and specify the filename")
+    return found[0]
+
+def sidecar_metadata(repo,tag,commit,assets,pid):
+    # A release sidecar makes unchanged plugin manifests usable; alternatively
+    # use a fixed file in the exact source commit, never an arbitrary URL.
+    expected=pid+".marketplace.json"
+    entry=next((a for a in assets if a.get("name")==expected),None)
+    if entry:
+        data,pin=download_asset(repo,tag,entry,MAX_SIDECAR)
+        location={"release_asset":pin}
+    else:
+        try: file=public_api(repo,"contents/notepadcp-marketplace.json?ref="+commit)
+        except HTTPError as e:
+            if e.code==404:
+                raise ValueError("add plugin-id.marketplace.json release asset or notepadcp-marketplace.json to the tagged source with SDK, min_app and platforms")
+            raise
+        require(file.get("type")=="file" and file.get("path")=="notepadcp-marketplace.json"
+                and file.get("encoding")=="base64" and type(file.get("size")) is int and 0<file["size"]<=MAX_SIDECAR
+                and isinstance(file.get("content"),str),"invalid marketplace metadata file at tagged source")
+        raw="".join(file["content"].splitlines())
+        data=base64.b64decode(raw,validate=True)
+        blob=hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()
+        require(len(data)==file["size"] and blob==file.get("sha"),"source metadata Git blob mismatch")
+        location={"source_file":"notepadcp-marketplace.json","blob":blob,"sha256":sha(data)}
+    validate=strict_json(data)
+    required={"schema","id","sdk","min_app","platforms"}
+    allowed=required|{"max_app_exclusive","description","license"}
+    require(isinstance(validate,dict) and required<=validate.keys()<=allowed and type(validate["schema"]) is int and validate["schema"]==1 and validate["id"]==pid,"marketplace metadata needs matching id, schema 1, sdk, min_app and platforms; no self-appointed official field")
+    return validate,location
+
+def asset_identity(asset):
+    return tuple(asset.get(key) for key in ("id","name","size","state","digest","browser_download_url","created_at","updated_at"))
+
+def resolve(sub):
+    repo=public_repository(sub)
+    name=repo["full_name"]
+    release,tag,assets=release_details(name,sub["tag"])
+    commit=pinned_commit(name,tag)
+    asset,manifest,data,asset_pin=discover_manifest(name,tag,assets,sub["asset"])
+    pid=manifest["id"]
+    require(IDENT.fullmatch(pid) and pid.startswith(sub["owner"]+"-") and not pid.startswith(("notepadcp-","user-language-")),"plugin id must start with your GitHub login plus hyphen")
+    require(manifest["version"]==tag.removeprefix("v"),"manifest version must equal the exact stable release tag")
+    try: license_info=public_api(name,"license?ref="+commit)
+    except HTTPError as e:
+        if e.code==404:raise ValueError("add a recognized license file to the tagged source")
+        raise
+    license_id=(license_info.get("license") or {}).get("spdx_id")
+    require(isinstance(license_id,str) and license_id in LICENSES and isinstance(license_info.get("sha"),str) and GIT_SHA.fullmatch(license_info["sha"]),"tagged source needs a recognized supported SPDX license")
+    require(license_info.get("type")=="file" and license_info.get("encoding")=="base64" and type(license_info.get("size")) is int
+            and 0<license_info["size"]<=MAX_LICENSE and isinstance(license_info.get("content"),str),"tagged license file cannot be verified")
+    license_bytes=base64.b64decode("".join(license_info["content"].splitlines()),validate=True)
+    license_blob=hashlib.sha1(b"blob "+str(len(license_bytes)).encode()+b"\0"+license_bytes).hexdigest()
+    require(len(license_bytes)==license_info["size"] and license_blob==license_info["sha"],"license file Git blob mismatch")
+    sidecar,metadata_pin=sidecar_metadata(name,tag,commit,assets,pid)
+    require(sidecar.get("license",license_id)==license_id,"declared license disagrees with the tagged source license")
+    description=sidecar.get("description",repo.get("description"))
+    require(label(description,500),"provide a short repository description or marketplace metadata description")
+    meta={"id":pid,"name":manifest["name"],"description":description,"version":manifest["version"],"license":license_id,
+          "sdk":sidecar["sdk"],"min_app":sidecar["min_app"],"max_app_exclusive":sidecar.get("max_app_exclusive"),
+          "platforms":sorted(sidecar["platforms"]) if isinstance(sidecar["platforms"],list) and all(isinstance(p,str) for p in sidecar["platforms"]) else sidecar["platforms"],
+          "source":"https://github.com/"+name+"/releases/download/"+tag+"/"+asset["name"],"sha256":asset_pin["sha256"],"size":asset_pin["size"]}
+    validate_metadata(meta,sub["owner"])
+    verify_artifact(meta,data)
+    # Verify ownership/public visibility again after downloads, and ensure a
+    # moved tag or replaced release asset cannot be accepted under an old pin.
+    again=public_repository(sub)
+    require(again["id"]==repo["id"] and again["full_name"]==name,"source ownership changed")
+    latest,live_tag,live_assets=release_details(name,sub["tag"])
+    require(live_tag==tag and latest["id"]==release["id"] and pinned_commit(name,tag)==commit
+            and any(asset_identity(a)==asset_identity(asset) for a in live_assets),"release tag or asset changed during inspection; retry")
+    if "release_asset" in metadata_pin:
+        side_asset=next(a for a in assets if a["id"]==metadata_pin["release_asset"]["asset_id"])
+        require(any(asset_identity(a)==asset_identity(side_asset) for a in live_assets),"marketplace metadata asset changed during inspection")
+    pin={"repository_id":repo["id"],"owner_id":sub["owner_id"],"release_id":release["id"],"tag":tag,"commit":commit,
+         "asset":asset_pin,"license_blob":license_blob,"license_sha256":sha(license_bytes),"license_size":len(license_bytes),"marketplace_metadata":metadata_pin}
+    payload={"schema":2,"submission":sub,"metadata":meta,"pin":pin,"permissions":manifest["permissions"],"contains_wasm":"wasm_hex" in manifest}
+    return payload,data,license_bytes
+
+def generation():
+    value=os.environ.get("GITHUB_RUN_ID","")
+    require(re.fullmatch(r"[1-9][0-9]{0,19}",value),"missing review generation")
+    return value
+
+def approval_digest(payload,gen):
+    return sha(canon({"generation":gen,"candidate":payload}))
+
+def bot_comment(number):
+    reports=[]
+    issue_url="https://api.github.com/repos/"+REPO+"/issues/"+str(number)
+    for page in range(1,7):
+        comments=api(f"issues/{number}/comments?per_page=50&page={page}")
+        require(isinstance(comments,list),"invalid issue comments")
+        for comment in comments:
+            user=comment.get("user",{})
+            text=comment.get("body") or ""
+            match=REPORT.match(text) if isinstance(text,str) else None
+            if (user.get("id")==BOT_ID and user.get("login")=="github-actions[bot]" and user.get("type")=="Bot"
+                and comment.get("issue_url")==issue_url and type(comment.get("id")) is int and comment["id"]>0 and match):
+                reports.append((comment,match.groups()))
+        if len(comments)<50:break
+    else:raise ValueError("too many issue comments; ask a maintainer for review")
+    require(len(reports)<=1,"multiple bot reports; maintainer must resolve")
+    return reports[0] if reports else None
+
+def safe_block(value):
+    # No user-controlled mentions, fenced blocks, HTML or Actions commands.
+    return json.dumps(value,indent=2,ensure_ascii=False,sort_keys=True).replace("`","\\u0060").replace("@","\\u0040").replace("<","\\u003c").replace(">","\\u003e")
+
+def report_body(payload,gen):
+    digest=approval_digest(payload,gen)
+    sub=payload["submission"];meta=payload["metadata"];pin=payload["pin"]
+    visible={"plugin":meta["name"],"id":meta["id"],"publisher":sub["owner"],"version":meta["version"],
+             "description":meta["description"],"license":meta["license"],"SDK":meta["sdk"],
+             "min_app":meta["min_app"],"max_app_exclusive":meta["max_app_exclusive"],"platforms":meta["platforms"],
+             "source":meta["source"],"sha256":meta["sha256"],"bytes":meta["size"],"source_commit":pin["commit"],
+             "release_id":pin["release_id"],"release_tag":pin["tag"],"asset_id":pin["asset"]["asset_id"],
+             "permissions":payload["permissions"],"contains_wasm":payload["contains_wasm"]}
+    return (f"<!-- notepadcp-review-v2 generation={gen} input={sub['input_sha256']} digest={digest} -->\n"
+            "## Plugin review / 插件审核\n\nMetadata and exact artifact verified; **not yet approved or published**.\n\n"
+            "```json\n"+safe_block(visible)+"\n```\n\n"
+            "Review the source, license, and actual capabilities. The bot never executes this plugin.\n\n"
+            "Owner approval (copy this exact comment):\n\n`/approve "+digest+"`\n\n"
+            "Editing the issue or moving/replacing the release changes the reviewed digest.\n")
+
+def upsert_report(number,body):
+    previous=bot_comment(number)
+    if previous:
+        comment,_=previous
+        if comment["body"]!=body:api(f"issues/comments/{comment['id']}","PATCH",{"body":body})
+    else:api(f"issues/{number}/comments","POST",{"body":body})
+
+def problem_message(exc):
+    if isinstance(exc,HTTPError):return f"GitHub API/download returned HTTP {exc.code}. Check the public repository, published release, asset, license and rate limit."
+    if isinstance(exc,URLError):return "GitHub HTTPS request failed. Retry after the network recovers."
+    if isinstance(exc,ValueError):
+        # Only our fixed validation messages are rendered; JSON decoder reasons
+        # or data-dependent exception strings are not returned.
+        message=str(exc)
+        if re.fullmatch(r"[A-Za-z0-9 .,:;_<>/+-]{1,240}",message) and not isinstance(exc,json.JSONDecodeError):
+            return message
+    return "Invalid or unavailable release data. Check the published JSON, license and marketplace metadata."
+
+def review_issue(number,check_existing=True):
+    issue=api(f"issues/{number}")
+    if issue.get("state")!="open" or not any(x.get("name")=="plugin-submission" for x in issue.get("labels",[]) if isinstance(x,dict)):
+        return
+    gen=generation()
+    raw_input=issue.get("body") or ""
+    inp=sha(raw_input.replace("\r\n","\n").encode("utf-8")) if isinstance(raw_input,str) else sha(b"")
+    try:
+        sub=parse_issue(issue)
+        payload,_,_=resolve(sub)
+        if check_existing:
+            index=check_index()
+            check_previous(index,payload)
+            candidate(index,sub["owner"],payload["metadata"])
+        body=report_body(payload,gen)
+    except (ValueError,HTTPError,URLError,KeyError,TypeError,UnicodeError,RecursionError,AttributeError) as exc:
+        body=(f"<!-- notepadcp-review-v2 generation={gen} input={inp} digest=none -->\n"
+              "## Plugin review / 需要补充信息\n\n"+safe_block({"problem":problem_message(exc)})+"\n\n"
+              "No approval digest was issued. Fix the repository/release or edit the form to retry.\n")
+    # Do not publish a report for a submission edited during the fetch.
+    now=api(f"issues/{number}")
+    require((now.get("body") or "")==raw_input and now.get("state")=="open" and any(x.get("name")=="plugin-submission" for x in now.get("labels",[]) if isinstance(x,dict)),"issue changed while preparing review")
+    upsert_report(number,body)
 
 def verify_artifact(meta, data):
     require(len(data)==meta["size"] and sha(data)==meta["sha256"],"artifact length or SHA-256 mismatch")
@@ -176,6 +434,27 @@ def verify_artifact(meta, data):
 def artifact_path(entry):
     return ROOT / "artifacts" / entry["id"] / (entry["version"] + ".json")
 
+def provenance_path(entry):
+    return ROOT / "provenance" / entry["id"] / (entry["version"] + ".json")
+def license_path(entry):
+    return ROOT / "licenses" / entry["id"] / (entry["version"] + ".txt")
+
+def preserved_provenance(entry):
+    path=provenance_path(entry)
+    if not path.exists():return None
+    require(not path.parent.is_symlink() and not path.parent.parent.is_symlink(),"symlink provenance directory")
+    record=strict_json(read_regular(path,32*1024))
+    require(isinstance(record,dict) and set(record)=={"generation","digest","candidate"},"invalid provenance receipt")
+    payload=record["candidate"]
+    require(approval_digest(payload,record["generation"])==record["digest"]
+            and payload["metadata"]=={k:entry[k] for k in FIELDS}
+            and payload["pin"]["asset"]["sha256"]==entry["sha256"],"registry provenance mismatch")
+    notice=license_path(entry)
+    require(not notice.parent.is_symlink() and not notice.parent.parent.is_symlink(),"symlink license directory")
+    license_bytes=read_regular(notice,MAX_LICENSE)
+    require(len(license_bytes)==payload["pin"]["license_size"] and sha(license_bytes)==payload["pin"]["license_sha256"],"mirrored license mismatch")
+    return record
+
 def read_regular(path, max_size):
     st=path.lstat()
     require(stat.S_ISREG(st.st_mode) and st.st_size<=max_size, "invalid regular file")
@@ -195,6 +474,7 @@ def check_index():
         path=artifact_path(entry)
         require(not path.parent.is_symlink() and not path.parent.parent.is_symlink(),"symlink artifact directory")
         verify_artifact(entry,read_regular(path,MAX_PACKAGE))
+        preserved_provenance(entry)
     require(ids==sorted(set(ids)),"index IDs must be unique and sorted")
     return index
 
@@ -212,7 +492,7 @@ def candidate(index, owner, meta):
         require(len(index["plugins"])<MAX_ENTRIES,"registry capacity exceeded")
     return new
 
-def commit_candidate(index, entry, data):
+def commit_candidate(index, entry, data, provenance=None,license_bytes=None):
     verify_artifact(entry,data)
     path=artifact_path(entry)
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -220,6 +500,16 @@ def commit_candidate(index, entry, data):
     # The versioned artifact is write-once; never replace bytes for an old version.
     with path.open("xb") as stream:
         stream.write(data)
+    if provenance is not None:
+        pin=provenance["candidate"]["pin"]
+        require(isinstance(license_bytes,bytes) and len(license_bytes)==pin["license_size"] and sha(license_bytes)==pin["license_sha256"],"license bytes mismatch")
+        notice=license_path(entry);notice.parent.mkdir(parents=True,exist_ok=True)
+        require(not notice.parent.is_symlink() and not notice.parent.parent.is_symlink(),"symlink license directory")
+        with notice.open("xb") as stream:stream.write(license_bytes)
+        receipt=provenance_path(entry)
+        receipt.parent.mkdir(parents=True,exist_ok=True)
+        require(not receipt.parent.is_symlink() and not receipt.parent.parent.is_symlink(),"symlink provenance directory")
+        with receipt.open("xb") as stream:stream.write(canon(provenance)+b"\n")
     updated={"schema":1,"plugins":sorted([p for p in index["plugins"] if p["id"]!=entry["id"]]+[entry],key=lambda p:p["id"])}
     (ROOT/"index.json").write_text(json.dumps(updated,ensure_ascii=False,indent=2,sort_keys=True)+"\n",encoding="utf-8")
     check_index()
@@ -237,52 +527,113 @@ def authorized_event(event):
     require(type(number) is int and 0<number<=2**31 and not event["issue"].get("pull_request"),"invalid issue target")
     return number,comment["id"],match[1]
 
-def current_approval(number, comment_id, digest):
+def live_approval(number,comment_id,digest):
     issue=api(f"issues/{number}")
     comment=api(f"issues/comments/{comment_id}")
     require(issue["number"]==number and comment["id"]==comment_id and comment.get("user",{}).get("login")==OWNER
             and comment.get("issue_url")=="https://api.github.com/repos/"+REPO+"/issues/"+str(number)
             and comment.get("body")=="/approve "+digest,"approval comment changed or missing")
-    owner,meta,actual=parse_issue(issue)
-    require(actual==digest,"issue content changed since approval; review the new digest")
-    return owner,meta
+    sub=parse_issue(issue)
+    report=bot_comment(number)
+    require(report is not None,"no official bot review found")
+    _,(gen,input_digest,actual)=report
+    require(actual==digest and input_digest==sub["input_sha256"],"approval is stale; use the latest bot review digest")
+    return sub,gen
+
+def current_approval(number,comment_id,digest):
+    sub,gen=live_approval(number,comment_id,digest)
+    payload,data,license_bytes=resolve(sub)
+    require(approval_digest(payload,gen)==digest,"release or source metadata changed; use the new review digest")
+    require(live_approval(number,comment_id,digest)==(sub,gen),"issue or bot report changed during verification")
+    return payload,data,license_bytes,gen
+
+def check_previous(index,payload):
+    old=next((p for p in index["plugins"] if p["id"]==payload["metadata"]["id"]),None)
+    if old is not None:
+        previous=preserved_provenance(old)
+        require(previous is not None,"existing plugin requires maintainer provenance migration")
+        old_pin=previous["candidate"]["pin"]
+        pin=payload["pin"]
+        require(pin["repository_id"]==old_pin["repository_id"] and pin["owner_id"]==old_pin["owner_id"],"source repository identity changed")
+        if old["version"]==payload["metadata"]["version"]:
+            require(previous["candidate"]["pin"]==pin and previous["candidate"]["metadata"]==payload["metadata"],"same-version release pin changed")
+
+def prepare_approval(event,receipt):
+    number,cid,digest=authorized_event(event)
+    try:
+        payload,data,license_bytes,gen=current_approval(number,cid,digest)
+        index=check_index()
+        check_previous(index,payload)
+        entry=candidate(index,payload["submission"]["owner"],payload["metadata"])
+        record={"generation":gen,"digest":digest,"candidate":payload}
+        if entry is not None:
+            commit_candidate(index,entry,data,record,license_bytes)
+        receipt.write_bytes(canon({"number":number,"comment_id":cid,"digest":digest,"generation":gen,"candidate":payload})+b"\n")
+        print("Approved exact digest:",digest)
+    except (ValueError,HTTPError,URLError,KeyError,TypeError,UnicodeError,RecursionError,AttributeError) as exc:
+        # Stale issues/assets must produce a fresh report, not merge old bytes.
+        review_issue(number)
+        raise exc
+
+def checked_receipt(path,event):
+    record=strict_json(read_regular(path,64*1024))
+    number,cid,digest=authorized_event(event)
+    require(record["number"]==number and record["comment_id"]==cid and record["digest"]==digest
+            and approval_digest(record["candidate"],record["generation"])==digest,"review receipt changed")
+    return record
+
+def guard(event,receipt):
+    record=checked_receipt(receipt,event)
+    payload,_,_,gen=current_approval(record["number"],record["comment_id"],record["digest"])
+    require(payload==record["candidate"] and gen==record["generation"],"candidate changed before merge")
+
+def finalize(event,receipt):
+    record=checked_receipt(receipt,event)
+    commit=os.environ.get("REGISTRY_COMMIT","")
+    require(GIT_SHA.fullmatch(commit),"invalid merge commit")
+    ref=api("git/ref/heads/main")
+    require(ref.get("object",{}).get("sha")==commit,"registry commit has not been verified on remote main")
+    entry=next((x for x in check_index()["plugins"] if x["id"]==record["candidate"]["metadata"]["id"]),None)
+    require(entry and {k:entry[k] for k in FIELDS}==record["candidate"]["metadata"] and entry["status"]=="active","merged registry metadata mismatch")
+    pinned=preserved_provenance(entry)
+    require(pinned and pinned["candidate"]["pin"]==record["candidate"]["pin"],"merged provenance mismatch")
+    sub,gen=live_approval(record["number"],record["comment_id"],record["digest"])
+    require(sub==record["candidate"]["submission"] and gen==record["generation"],"submission changed after merge; not closing issue")
+    report=bot_comment(record["number"])
+    require(report is not None,"official review comment missing")
+    body=(f"<!-- notepadcp-review-v2 generation={gen} input={sub['input_sha256']} digest={record['digest']} -->\n"
+          "## Approved and merged / 审核通过并合并\n\n"
+          + safe_block({"plugin":entry["id"],"version":entry["version"],"sha256":entry["sha256"]})
+          + f"\n\nRegistry commit: https://github.com/{REPO}/commit/{commit}\n\nThe exact reviewed manifest is now in the registry.\n")
+    api(f"issues/comments/{report[0]['id']}","PATCH",{"body":body})
+    require(parse_issue(api(f"issues/{record['number']}"))==sub,"issue edited before closure; keep it open")
+    api(f"issues/{record['number']}","PATCH",{"state":"closed","state_reason":"completed"})
+    print("Approved submission comment updated and issue closed:",record["number"])
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("command",choices=["check","submission","approve"])
+    parser.add_argument("command",choices=["check","submission","approve","guard","finalize"])
+    parser.add_argument("--receipt",type=Path)
     args=parser.parse_args()
     if args.command=="check":
-        check_index()
-        print("Registry integrity verified")
-        return
+        check_index();print("Registry integrity verified");return
     event=strict_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+    require(os.environ.get("GITHUB_REPOSITORY")==REPO and os.environ.get("GITHUB_REF")=="refs/heads/main","unexpected workflow repository or ref")
     if args.command=="submission":
-        _,meta,digest=parse_issue(event["issue"])
-        # A read-only syntax check; the submitter's URL is not fetched yet.
-        print("Metadata validated; maintainer approval digest:",digest)
-        summary=os.environ.get("GITHUB_STEP_SUMMARY")
-        if summary:
-            with open(summary,"a",encoding="utf-8") as out:
-                out.write("Metadata syntax valid. Review license/source and the exact submission before commenting:\n\n`/approve "+digest+"`\n")
-        return
-    number,comment_id,digest=authorized_event(event)
-    owner,meta=current_approval(number,comment_id,digest)
-    index=check_index()
-    new=candidate(index,owner,meta)
-    if new is None:
-        print("Already approved; no changes")
-        return
-    data=bounded_get(meta["source"],MAX_PACKAGE)
-    verify_artifact(meta,data)
-    require(current_approval(number,comment_id,digest)==(owner,meta),"approval changed during download")
-    commit_candidate(index,new,data)
-    print("Approved exactly reviewed digest:",digest)
+        number=event.get("issue",{}).get("number")
+        require(type(number) is int and number>0 and event.get("action") in ("opened","edited","reopened","labeled"),"unexpected submission event")
+        review_issue(number);return
+    require(args.receipt is not None,"approval receipt path required")
+    if args.command=="approve":prepare_approval(event,args.receipt)
+    elif args.command=="guard":
+        try:guard(event,args.receipt)
+        except (ValueError,HTTPError,URLError,KeyError,TypeError,UnicodeError,RecursionError,AttributeError):
+            review_issue(event["issue"]["number"],check_existing=False);raise
+    elif args.command=="finalize":finalize(event,args.receipt)
+
 if __name__=="__main__":
     try:
         main()
     except Exception as exc:
-        # Avoid echoing untrusted JSON/HTTP URLs, credentials, or workflow commands.
-        print("Registry verification failed:",type(exc).__name__, file=sys.stderr)
-        if isinstance(exc,ValueError):
-            print(str(exc) if isinstance(exc.args[0],str) and len(str(exc))<160 and "\n" not in str(exc) else "invalid submission", file=sys.stderr)
+        print("Registry verification failed:",problem_message(exc),file=sys.stderr)
         sys.exit(1)

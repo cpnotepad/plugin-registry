@@ -3,13 +3,15 @@ on:
   push:
     branches: [main]
   issues:
-    types: [opened, edited]
+    types: [opened, edited, reopened, labeled]
 permissions:
   contents: read
-  issues: read
+concurrency:
+  group: plugin-review-${{ github.event.issue.number || github.run_id }}
+  cancel-in-progress: false
 jobs:
   verify:
-    if: github.event_name == 'push' || contains(github.event.issue.labels.*.name, 'plugin-submission')
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -18,5 +20,23 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - run: python3 scripts/registry.py check
-      - if: github.event_name == 'issues'
+  review:
+    if: >-
+      github.event_name == 'issues' &&
+      contains(github.event.issue.labels.*.name, 'plugin-submission') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'plugin-submission')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - run: python3 scripts/registry.py check
+      - name: Inspect public release and update review comment
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/registry.py submission

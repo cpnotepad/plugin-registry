@@ -1,137 +1,29 @@
 name: Submit a plugin / 提交插件
-description: Submit a new plugin or an updated version for review
+description: Submit a GitHub plugin repository; the review bot reads the release automatically
 title: "[Plugin] "
 labels: ["plugin-submission"]
 body:
   - type: markdown
     attributes:
       value: |
-        Submit a portable NotepadCP JSON plugin from a release in your own GitHub repository. Never enter credentials. Read the [registry guide](https://github.com/cpnotepad/plugin-registry).
-  - type: input
-    id: plugin_id
-    attributes:
-      label: Plugin ID
-      description: "Lowercase ID starting with your GitHub login and a hyphen."
-      placeholder: example-text-tools
-    validations:
-      required: true
-  - type: input
-    id: plugin_name
-    attributes:
-      label: Plugin name
-      placeholder: Text Tools
-    validations:
-      required: true
-  - type: input
-    id: description
-    attributes:
-      label: Description
-      description: Briefly describe what the plugin does.
-    validations:
-      required: true
-  - type: input
-    id: version
-    attributes:
-      label: Version
-      placeholder: "1.0.0"
-    validations:
-      required: true
-  - type: dropdown
-    id: license
-    attributes:
-      label: License
-      options:
-        - MIT
-        - Apache-2.0
-        - BSD-2-Clause
-        - BSD-3-Clause
-        - ISC
-        - MPL-2.0
-        - GPL-2.0-only
-        - GPL-2.0-or-later
-        - GPL-3.0-only
-        - GPL-3.0-or-later
-        - LGPL-2.1-only
-        - LGPL-2.1-or-later
-        - LGPL-3.0-only
-        - LGPL-3.0-or-later
-        - Unlicense
-        - Zlib
-    validations:
-      required: true
-  - type: input
-    id: sdk
-    attributes:
-      label: Plugin SDK version
-      description: Numeric portable manifest SDK version.
-      placeholder: "1"
-    validations:
-      required: true
-  - type: input
-    id: min_app
-    attributes:
-      label: Minimum NotepadCP version
-      placeholder: "0.3.5"
-    validations:
-      required: true
-  - type: input
-    id: max_app
-    attributes:
-      label: Maximum NotepadCP version (exclusive)
-      description: Leave blank if there is no upper version limit.
-      placeholder: "1.0.0"
-  - type: dropdown
-    id: platforms
-    attributes:
-      label: Supported platforms
-      description: Choose all or one or more specific targets, not both.
-      multiple: true
-      options:
-        - all
-        - windows-x86_64
-        - windows-aarch64
-        - macos-x86_64
-        - macos-aarch64
-        - linux-x86_64
-        - linux-aarch64
-    validations:
-      required: true
+        Submit your own public GitHub plugin repository. The bot will read the release, manifest and license, calculate the hash, and post a review in this issue. See the [registry guide](https://github.com/cpnotepad/plugin-registry).
   - type: input
     id: repository
     attributes:
-      label: Source repository
+      label: GitHub repository
+      description: Public repository you own.
       placeholder: https://github.com/example/text-tools
     validations:
       required: true
   - type: input
-    id: artifact
+    id: release_tag
     attributes:
-      label: Release JSON asset URL
-      description: Direct versioned release URL; ZIP and DLL are not accepted.
-      placeholder: https://github.com/example/text-tools/releases/download/v1.0.0/example-text-tools.json
-    validations:
-      required: true
+      label: Release tag
+      description: Optional; defaults to the latest stable published release.
+      placeholder: v1.0.0
   - type: input
-    id: sha256
+    id: asset
     attributes:
-      label: SHA-256
-      description: 64 lowercase hexadecimal characters calculated from the exact JSON file.
-    validations:
-      required: true
-  - type: input
-    id: size
-    attributes:
-      label: Artifact size (bytes)
-      description: Exact file size in bytes, maximum 262144.
-      placeholder: "1234"
-    validations:
-      required: true
-  - type: checkboxes
-    id: confirmations
-    attributes:
-      label: Contributor confirmations
-      options:
-        - label: I control the source repository and have permission to distribute this plugin.
-          required: true
-        - label: The submitted JSON is the exact reviewed release asset and contains no secrets.
-          required: true
+      label: Plugin JSON filename
+      description: Optional; only needed if the release has more than one valid plugin manifest.
+      placeholder: example-text-tools.json
