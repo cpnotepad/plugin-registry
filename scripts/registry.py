@@ -105,7 +105,9 @@ def parse_issue(issue):
     parts=re.split(r"(?m)^### ([^\n]+)\n",body.replace("\r\n","\n"))
     require(not parts[0].strip() and tuple(parts[1::2])==FORM_FIELDS, "use the exact plugin submission form fields")
     values=dict(zip(parts[1::2],(value.strip() for value in parts[2::2])))
-    require(tuple(line.strip() for line in values["Contributor confirmations"].splitlines() if line.strip())==CONFIRMATIONS,"required contributor confirmations were not accepted")
+    # GitHub forms can render checked boxes with either lowercase or uppercase X.
+    checked=tuple(re.sub(r"^- \[X\]", "- [x]",line.strip()) for line in values["Contributor confirmations"].splitlines() if line.strip())
+    require(checked==CONFIRMATIONS,"required contributor confirmations were not accepted")
     require(re.fullmatch(r"[1-9][0-9]{0,4}",values["Plugin SDK version"]) and re.fullmatch(r"[1-9][0-9]{0,5}",values["Artifact size (bytes)"]),"SDK and size must be decimal integers")
     artifact=values["Release JSON asset URL"]
     require(artifact.split("/releases/download/")[0].lower()==values["Source repository"].lower(),"source repository does not match artifact")

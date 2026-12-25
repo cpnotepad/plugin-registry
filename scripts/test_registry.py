@@ -27,6 +27,8 @@ class RegistryTests(unittest.TestCase):
         owner,accepted,digest=r.parse_issue(issue(meta))
         self.assertEqual(owner,"alice");self.assertEqual(accepted,meta)
         self.assertNotEqual(digest,r.parse_issue(issue(meta,number=2))[2])
+        rendered=issue(meta);rendered["body"]=rendered["body"].replace("- [x]","- [X]")
+        self.assertEqual(digest,r.parse_issue(rendered)[2])
         edited=meta|{"description":"different"}
         self.assertNotEqual(digest,r.parse_issue(issue(edited))[2])
         bad=issue(meta);bad["body"]+="\nexecute me"
