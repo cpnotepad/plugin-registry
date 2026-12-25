@@ -90,6 +90,16 @@ class RegistryTests(unittest.TestCase):
         self.assertNotEqual(r.approval_digest(payload,"11"),r.approval_digest(payload,"12"))
         self.assertIn("/approve ",r.report_body(payload,"11"))
 
+    def test_labels_match_client_control_character_policy(self):
+        payload,_,_=resolve_fixture()
+        for field in ("name","description"):
+            for control in ("\u0000","\u007f","\u0085","\u009f","\u202e","\u2067"):
+                bad=copy.deepcopy(payload["metadata"])
+                bad[field]="Title"+control+"suffix"
+                with self.assertRaises(ValueError):
+                    r.validate_metadata(bad,"alice")
+        r.validate_metadata(payload["metadata"],"alice")
+
     def test_pinned_metadata_file_fallback_and_missing_metadata(self):
         payload,_,_=resolve_fixture(sidecar=None)
         self.assertEqual(payload["pin"]["marketplace_metadata"]["source_file"],"notepadcp-marketplace.json")

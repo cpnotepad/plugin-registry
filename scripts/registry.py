@@ -68,7 +68,7 @@ def version(s):
     return tuple(int(n) for n in s.split("."))
 
 def label(s, limit):
-    return isinstance(s, str) and bool(s.strip()) and len(s.encode("utf-8")) <= limit and not any(ord(c) < 32 or ord(c) == 127 or 0x202a <= ord(c) <= 0x202e or 0x2066 <= ord(c) <= 0x2069 for c in s)
+    return isinstance(s, str) and bool(s.strip()) and len(s.encode("utf-8")) <= limit and not any(ord(c) < 32 or 127 <= ord(c) <= 159 or 0x202a <= ord(c) <= 0x202e or 0x2066 <= ord(c) <= 0x2069 for c in s)
 
 def validate_metadata(meta, owner):
     require(isinstance(owner, str) and LOGIN.fullmatch(owner), "invalid GitHub contributor")
