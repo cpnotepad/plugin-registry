@@ -76,6 +76,19 @@ Actions never execute third-party code, download archives or use arbitrary
 URL destinations. API credentials are used only for GitHub's API, never release
 downloads. Only the owner-controlled workflow can write the catalog.
 
+## SDK 1 compatibility and safety review
+
+Existing SDK 1 themes, syntax and ordinary command manifests remain supported.
+For capabilities introduced in NotepadCP 0.3.6, declare minimum app version
+**0.3.6** or later. The registry structurally checks bounded event categories,
+host-owned panels and typed controls, settings, command input/output and exact
+permissions, including the prohibited combinations of file or clipboard I/O
+and document/context/setting/panel-state capabilities. Unknown fields, actions
+and native-tool impersonation fail review. Native tools are restricted to
+explicitly pinned host-reviewed bytes, not a publisher's claimed status.
+The registry never executes guest code or compiles contributed regex; the
+editor still applies full manifest/ABI validation and relevant user approvals.
+
 ## First-party releases
 
 The registry owner may explicitly publish a first-party plugin from a separate

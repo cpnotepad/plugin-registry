@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import sys
+import manifest_schema
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener
@@ -414,23 +415,11 @@ def review_issue(number,check_existing=True):
 def verify_artifact(meta, data):
     require(len(data)==meta["size"] and sha(data)==meta["sha256"],"artifact length or SHA-256 mismatch")
     manifest = strict_json(data)
-    allowed={"format","id","name","version","permissions","themes","languages","commands","wasm_hex"}
-    required={"format","id","name","version","permissions"}
-    require(isinstance(manifest,dict) and required <= set(manifest) <= allowed and manifest["format"]=="notepadcp-plugin"
-            and all(manifest[k]==meta[k] for k in ("id","name","version")),"artifact identity or format mismatch")
-    contributions = []
-    for field,perm,cap in (("themes","themes",32),("languages","syntax",64),("commands","commands",32)):
-        values=manifest.get(field,[])
-        require(isinstance(values,list) and len(values)<=cap and all(isinstance(x,dict) for x in values),"invalid contribution collection")
-        if values:
-            contributions.append(perm)
-    permissions=manifest["permissions"]
-    require(isinstance(permissions,list) and all(isinstance(p,str) for p in permissions) and bool(contributions) and sorted(permissions)==sorted(contributions),"permissions do not match contributions")
-    wasm=manifest.get("wasm_hex")
-    commands=manifest.get("commands",[])
-    uses_wasm=any(isinstance(c.get("action"),dict) and c["action"].get("op")=="wasm" for c in commands)
-    require((not uses_wasm and wasm is None) or (uses_wasm and isinstance(wasm,str) and 16<=len(wasm)<=131072 and len(wasm)%2==0 and re.fullmatch(r"[0-9a-fA-F]+",wasm) and wasm[:16].lower()=="0061736d01000000"),"invalid Wasm metadata")
-    # Never execute uploaded code; the client performs full manifest/ABI validation and user review.
+    require(isinstance(manifest,dict) and manifest.get("format")=="notepadcp-plugin"
+            and all(manifest.get(k)==meta[k] for k in ("id","name","version")), "artifact identity or format mismatch")
+    manifest_schema.verify(manifest, meta)
+    # Structural review only; the editor performs full manifest/ABI validation.
+
 
 def artifact_path(entry):
     return ROOT / "artifacts" / entry["id"] / (entry["version"] + ".json")
