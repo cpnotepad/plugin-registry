@@ -1,0 +1,32 @@
+{
+  "format": "notepadcp-plugin",
+  "id": "cpnotepad-json-tools",
+  "name": "JSON Tools",
+  "version": "1.0.0",
+  "permissions": [
+    "commands"
+  ],
+  "commands": [
+    {
+      "id": "cpnotepad-json-tools.format",
+      "name": "Format JSON",
+      "action": {
+        "op": "json_pretty"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.minify",
+      "name": "Minify JSON",
+      "action": {
+        "op": "json_compact"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.sort",
+      "name": "Sort JSON keys",
+      "action": {
+        "op": "json_sort_keys"
+      }
+    }
+  ]
+}
