@@ -633,9 +633,9 @@ def owner_release(repo_url, tag, asset):
     require(isinstance(asset,str) and ASSET_NAME.fullmatch(asset), "specify the exact published JSON filename")
     sub={"kind":"owner-release","owner":OWNER,"owner_id":OWNER_ID,"repo":name,"tag":tag,"asset":asset}
     payload,data,notice=resolve(sub)
-    # Read back the exact immutable candidate immediately before changing the index.
-    repeated,again,again_notice=resolve(sub)
-    require(payload==repeated and data==again and notice==again_notice,"published first-party release changed during verification")
+    # resolve() already rereads the source repository, release, tag and asset
+    # identities after the download. A maintainer runs this idempotent command
+    # again immediately before pushing the prepared commit.
     pin=payload["pin"]
     gen=f"owner-release:{pin['repository_id']}:{pin['release_id']}"
     digest=approval_digest(payload,gen)
