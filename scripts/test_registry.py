@@ -60,6 +60,35 @@ def resolve_fixture(**kwargs):
     return payload,data,license_bytes
 
 class RegistryTests(unittest.TestCase):
+    def test_first_party_owner_release_without_fabricated_issue(self):
+        repo="cpnotepad/plugin-json-tools"
+        _,_,_,_,public,download=mock_source(repo=repo,owner_id=r.OWNER_ID)
+        def public_api(name,path="",limit=r.MAX_API):
+            if name==r.REPO:
+                return {"private":False,"owner":{"id":r.OWNER_ID,"login":r.OWNER},"permissions":{"admin":True}}
+            return public(name,path,limit)
+        def request(url,limit,*args,**kwargs):
+            if url=="https://api.github.com/user":
+                return r.canon({"login":r.OWNER,"id":r.OWNER_ID,"type":"User"})
+            return download(url,limit,*args,**kwargs)
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);(root/"index.json").write_text('{"schema":1,"plugins":[]}')
+            with patch.object(r,"ROOT",root),patch.object(r,"public_api",side_effect=public_api),patch.object(r,"request_bytes",side_effect=request):
+                r.owner_release("https://github.com/"+repo,"v1.0.0","distribution.json")
+                index=r.check_index()
+                self.assertEqual(len(index["plugins"]),1)
+                entry=index["plugins"][0]
+                self.assertTrue(entry["official"])
+                receipt=r.preserved_provenance(entry)
+                self.assertEqual(receipt["candidate"]["submission"]["kind"],"owner-release")
+                self.assertNotIn("number",receipt["candidate"]["submission"])
+                r.owner_release("https://github.com/"+repo,"v1.0.0","distribution.json")
+                with self.assertRaises(ValueError):
+                    r.owner_release("https://github.com/alice/sample","v1.0.0","distribution.json")
+            with patch.object(r,"ROOT",root),patch.object(r,"request_bytes",return_value=r.canon({"login":"alice","id":42,"type":"User"})):
+                with self.assertRaises(ValueError):
+                    r.owner_release("https://github.com/"+repo,"v1.0.0","distribution.json")
+
     def test_minimal_form_and_ordinary_issue(self):
         sub=r.parse_issue(issue())
         self.assertEqual((sub["repo"],sub["tag"],sub["asset"]),(REPO,None,None))

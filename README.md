@@ -76,6 +76,26 @@ Actions never execute third-party code, download archives or use arbitrary
 URL destinations. API credentials are used only for GitHub's API, never release
 downloads. Only the owner-controlled workflow can write the catalog.
 
+## First-party releases
+
+The registry owner may explicitly publish a first-party plugin from a separate
+public repository owned by the same verified account, using the exact stable
+tag and JSON filename, with a maintainer-authenticated GitHub API session.
+Run the following command locally (not from a third-party Issue or workflow):
+
+```sh
+python3 scripts/registry.py owner-release --repo https://github.com/cpnotepad/plugin-json-tools --tag v1.0.0 --asset cpnotepad-json-tools.json
+```
+
+This path checks the authenticated owner account ID and registry write
+permission, resolves/rechecks the same public source, manifest, license and
+metadata as submissions, records a distinct owner-release provenance receipt
+without pretending an Issue exists, and prepares a normal checked registry
+commit. Review and push the prepared changes as the registry owner. Third-party
+plugins must still use the normal bot submission and digest approval flow.
+A first-party publish does not infer compatibility from the owner; declared
+SDK and actual supported editor capabilities still apply.
+
 To revoke an unsafe version, change its status to `revoked` in a reviewed
 maintainer commit; retain the immutable artifact, license and provenance.
 A corrected higher version needs a fresh approval. Client install/update of

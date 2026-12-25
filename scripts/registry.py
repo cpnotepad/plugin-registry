@@ -17,6 +17,7 @@ from urllib.error import HTTPError, URLError
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "cpnotepad/plugin-registry"
 OWNER = "cpnotepad"
+OWNER_ID = 370992673
 MAX_PACKAGE = 256 * 1024
 MAX_INDEX = 1024 * 1024
 MAX_ENTRIES = 512
@@ -449,6 +450,13 @@ def preserved_provenance(entry):
     require(approval_digest(payload,record["generation"])==record["digest"]
             and payload["metadata"]=={k:entry[k] for k in FIELDS}
             and payload["pin"]["asset"]["sha256"]==entry["sha256"],"registry provenance mismatch")
+    if record["generation"].startswith("owner-release:"):
+        sub=payload["submission"];pin=payload["pin"]
+        require(sub.get("kind")=="owner-release" and sub.get("owner")==OWNER
+                and sub.get("owner_id")==OWNER_ID and pin.get("owner_id")==OWNER_ID
+                and entry["owner"]==OWNER and entry["official"] is True
+                and record["generation"]==f"owner-release:{pin['repository_id']}:{pin['release_id']}",
+                "invalid first-party provenance")
     notice=license_path(entry)
     require(not notice.parent.is_symlink() and not notice.parent.parent.is_symlink(),"symlink license directory")
     license_bytes=read_regular(notice,MAX_LICENSE)
@@ -610,13 +618,51 @@ def finalize(event,receipt):
     api(f"issues/{record['number']}","PATCH",{"state":"closed","state_reason":"completed"})
     print("Approved submission comment updated and issue closed:",record["number"])
 
+def owner_release(repo_url, tag, asset):
+    """Explicit maintainer-only first-party releases, never fabricated issues."""
+    owner = strict_json(request_bytes("https://api.github.com/user", MAX_API, api=True))
+    require(owner.get("login")==OWNER and owner.get("id")==OWNER_ID and owner.get("type")=="User",
+            "first-party publication requires the registry owner account")
+    registry = public_api(REPO)
+    require(registry.get("owner",{}).get("id")==OWNER_ID and registry.get("owner",{}).get("login")==OWNER
+            and registry.get("private") is False and registry.get("permissions",{}).get("admin") is True,
+            "registry ownership or publication permission changed")
+    name = repository_name(repo_url).lower()
+    require(name.split("/")[0]==OWNER and name!=REPO, "only a separate first-party plugin repository may be published")
+    stable_tag(tag)
+    require(isinstance(asset,str) and ASSET_NAME.fullmatch(asset), "specify the exact published JSON filename")
+    sub={"kind":"owner-release","owner":OWNER,"owner_id":OWNER_ID,"repo":name,"tag":tag,"asset":asset}
+    payload,data,notice=resolve(sub)
+    # Read back the exact immutable candidate immediately before changing the index.
+    repeated,again,again_notice=resolve(sub)
+    require(payload==repeated and data==again and notice==again_notice,"published first-party release changed during verification")
+    pin=payload["pin"]
+    gen=f"owner-release:{pin['repository_id']}:{pin['release_id']}"
+    digest=approval_digest(payload,gen)
+    record={"generation":gen,"digest":digest,"candidate":payload}
+    index=check_index()
+    check_previous(index,payload)
+    entry=candidate(index,OWNER,payload["metadata"])
+    if entry is not None:
+        commit_candidate(index,entry,data,record,notice)
+    else:
+        existing=next(x for x in index["plugins"] if x["id"]==payload["metadata"]["id"])
+        require(preserved_provenance(existing)==record,"existing release provenance differs; do not replace it")
+    print("First-party release verified:",payload["metadata"]["id"],payload["metadata"]["version"],digest)
+
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("command",choices=["check","submission","approve","guard","finalize"])
+    parser.add_argument("command",choices=["check","submission","approve","guard","finalize","owner-release"])
     parser.add_argument("--receipt",type=Path)
+    parser.add_argument("--repo")
+    parser.add_argument("--tag")
+    parser.add_argument("--asset")
     args=parser.parse_args()
     if args.command=="check":
         check_index();print("Registry integrity verified");return
+    if args.command=="owner-release":
+        require(args.repo and args.tag and args.asset,"specify the exact first-party repository, tag and asset")
+        owner_release(args.repo,args.tag,args.asset);return
     event=strict_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     require(os.environ.get("GITHUB_REPOSITORY")==REPO and os.environ.get("GITHUB_REF")=="refs/heads/main","unexpected workflow repository or ref")
     if args.command=="submission":
