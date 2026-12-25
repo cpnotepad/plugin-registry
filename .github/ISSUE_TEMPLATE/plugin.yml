@@ -1,0 +1,16 @@
+name: Submit or update a plugin
+description: Submit a versioned portable NotepadCP JSON plugin for maintainer review
+title: "[Plugin] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read the registry README before submitting. Only portable JSON manifests are accepted; never paste personal information or credentials.
+  - type: textarea
+    id: metadata
+    attributes:
+      label: Plugin metadata (JSON)
+      description: Use the exact JSON schema in README. Source repository owner must be your GitHub login.
+      render: json
+    validations:
+      required: true

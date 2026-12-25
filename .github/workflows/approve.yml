@@ -1,0 +1,43 @@
+name: Approve exact plugin submission
+on:
+  issue_comment:
+    types: [created]
+permissions:
+  contents: read
+  issues: read
+concurrency:
+  group: plugin-registry-approval
+  cancel-in-progress: false
+jobs:
+  approve:
+    if: >-
+      github.repository == 'cpnotepad/plugin-registry' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      github.event.issue.pull_request == null &&
+      startsWith(github.event.comment.body, '/approve ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      issues: read
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          ref: main
+      - run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Verify exact approval and mirror JSON without executing it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/registry.py approve
+      - name: Commit reviewed index and immutable artifact
+        run: |
+          set -euo pipefail
+          python3 scripts/registry.py check
+          git diff --check
+          git add index.json artifacts/
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Add exact maintainer-approved plugin version'
+          git push origin HEAD:main
