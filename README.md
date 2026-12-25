@@ -7,20 +7,19 @@ Installing or executing any plugin requires a separate explicit user action in t
 ## Submit a plugin or a new version
 
 Publish the standalone JSON manifest as a release asset in your own GitHub repository.
-Use the **Submit or update a plugin** issue form and fill in the JSON metadata, for example
-(the example values are placeholders, not a registered plugin):
+Choose **Submit a plugin / 提交插件**, not **Blank issue**, in the GitHub
+Issue chooser. Fill the typed fields (ID, plugin name, description, version,
+license dropdown, SDK number, minimum/optional maximum editor version,
+platform dropdown, source repository, release JSON URL, SHA-256, exact size,
+and confirmations). For regular feedback or bugs, choose Blank issue;
+those issues do not trigger the review workflow.
 
-```json
-{
-  "id": "example-sample", "name": "Sample", "description": "One text transform",
-  "version": "1.0.0", "license": "MIT", "sdk": 1,
-  "min_app": "0.3.5", "max_app_exclusive": null,
-  "platforms": ["all"],
-  "source": "https://github.com/example/sample/releases/download/v1.0.0/example-sample.json",
-  "sha256": "<64 lowercase hexadecimal characters>",
-  "size": 1234
-}
-```
+Example values: ID `example-sample`, name `Sample`, version `1.0.0`,
+MIT, SDK 1, platform `all`, source repository
+`https://github.com/example/sample`, artifact
+`https://github.com/example/sample/releases/download/v1.0.0/example-sample.json`.
+Use the actual hash and file size. The form produces structured Markdown,
+which is parsed into one strict schema and a canonical approval digest.
 
 IDs must be namespaced to your GitHub login (lowercase), and the GitHub Release
 repository owner must be your login. Use a numeric stable x.y.z tag and filename
@@ -56,7 +55,7 @@ executed; users can disable/uninstall. Do not remove history or reuse versions.
 
 ## 中文
 
-第三方使用 Issue 模板提交 JSON 元数据，维护者查看校验工作流输出的摘要并审核来源、许可证、
+第三方选择「提交插件」原生表单逐项输入；普通 Blank issue 用于正常反馈，不触发审核。插件表单元数据，维护者查看校验工作流输出的摘要并审核来源、许可证、
 权限与实际文件后，评论 `/approve <摘要>`。只有仓库所有者能批准，审批绑定作者、Issue
 编号和确切元数据；审核后自动镜像符合 SHA-256 的版本化 JSON，并提交官方索引。
 市场只下载这个仓库内经审核的 JSON，不执行 DLL 或第三方打包脚本；安装、更新与执行都需用户主动确认。

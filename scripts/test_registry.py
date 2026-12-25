@@ -14,8 +14,12 @@ def fixture(owner="alice", vers="1.0.0"):
     return meta,data
 
 def issue(meta,owner="alice",number=1):
-    return {"number":number,"state":"open","user":{"login":owner},
-            "body":"### Plugin metadata (JSON)\n\n```json\n"+json.dumps(meta)+"\n```"}
+    values=(meta["id"],meta["name"],meta["description"],meta["version"],meta["license"],str(meta["sdk"]),
+            meta["min_app"],meta["max_app_exclusive"] or "_No response_",", ".join(meta["platforms"]),
+            meta["source"].split("/releases/download/")[0],meta["source"],meta["sha256"],str(meta["size"]),
+            "\n".join(r.CONFIRMATIONS))
+    body="\n\n".join("### "+heading+"\n\n"+value for heading,value in zip(r.FORM_FIELDS,values))
+    return {"number":number,"state":"open","user":{"login":owner},"labels":[{"name":"plugin-submission"}],"body":body}
 
 class RegistryTests(unittest.TestCase):
     def test_submission_binding(self):
@@ -28,6 +32,12 @@ class RegistryTests(unittest.TestCase):
         bad=issue(meta);bad["body"]+="\nexecute me"
         with self.assertRaises(ValueError):r.parse_issue(bad)
         with self.assertRaises(ValueError):r.parse_issue(issue(meta,owner="bob"))
+        normal=issue(meta);normal["labels"]=[]
+        with self.assertRaises(ValueError):r.parse_issue(normal)
+        injected=issue(meta);injected["body"]=injected["body"].replace("### Version","### Official\n\ntrue\n\n### Version")
+        with self.assertRaises(ValueError):r.parse_issue(injected)
+        unchecked=issue(meta);unchecked["body"]=unchecked["body"].replace("- [x]","- [ ]",1)
+        with self.assertRaises(ValueError):r.parse_issue(unchecked)
         with self.assertRaises(ValueError):r.strict_json('{"id":1,"id":2}')
 
     def test_metadata_rejects_unsafe_values(self):

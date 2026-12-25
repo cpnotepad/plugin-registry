@@ -83,19 +83,43 @@ def validate_metadata(meta, owner):
     require(match and match[1].lower() == owner.lower() and PROJECT.fullmatch(match[2]) and match[2] not in (".","..") and match[3] == meta["version"] and match[4] == pid, "source must be the contributor's exact GitHub Release JSON URL")
     return meta
 
+FORM_FIELDS = (
+    "Plugin ID", "Plugin name", "Description", "Version", "License", "Plugin SDK version",
+    "Minimum NotepadCP version", "Maximum NotepadCP version (exclusive)", "Supported platforms",
+    "Source repository", "Release JSON asset URL", "SHA-256", "Artifact size (bytes)",
+    "Contributor confirmations",
+)
+CONFIRMATIONS = (
+    "- [x] I control the source repository and have permission to distribute this plugin.",
+    "- [x] The submitted JSON is the exact reviewed release asset and contains no secrets.",
+)
+
 def parse_issue(issue):
     require(isinstance(issue,dict) and issue.get("state") == "open" and not issue.get("pull_request"), "not an open submission issue")
+    require(any(isinstance(label,dict) and label.get("name")=="plugin-submission" for label in issue.get("labels",[])), "not a plugin submission form")
     number = issue.get("number")
     require(type(number) is int and 0 < number <= 2**31, "invalid issue number")
     owner = issue.get("user",{}).get("login")
     body = issue.get("body") or ""
     require(isinstance(body,str) and len(body.encode("utf-8")) <= 8192, "invalid issue body")
-    match = re.fullmatch(r"### Plugin metadata \(JSON\)\s*\n\s*\x60\x60\x60json\n(.*?)\n\x60\x60\x60\s*", body.replace("\r\n","\n"), re.S)
-    require(match, "use the submission form with exactly one JSON field")
-    meta = validate_metadata(strict_json(match[1]), owner)
-    owner = owner.lower()
-    digest = sha(canon({"issue":number,"owner":owner,"metadata":meta}))
-    return owner, meta, digest
+    parts=re.split(r"(?m)^### ([^\n]+)\n",body.replace("\r\n","\n"))
+    require(not parts[0].strip() and tuple(parts[1::2])==FORM_FIELDS, "use the exact plugin submission form fields")
+    values=dict(zip(parts[1::2],(value.strip() for value in parts[2::2])))
+    require(tuple(line.strip() for line in values["Contributor confirmations"].splitlines() if line.strip())==CONFIRMATIONS,"required contributor confirmations were not accepted")
+    require(re.fullmatch(r"[1-9][0-9]{0,4}",values["Plugin SDK version"]) and re.fullmatch(r"[1-9][0-9]{0,5}",values["Artifact size (bytes)"]),"SDK and size must be decimal integers")
+    artifact=values["Release JSON asset URL"]
+    require(artifact.split("/releases/download/")[0].lower()==values["Source repository"].lower(),"source repository does not match artifact")
+    maximum=values["Maximum NotepadCP version (exclusive)"]
+    if maximum in ("", "_No response_"):maximum=None
+    meta={"id":values["Plugin ID"],"name":values["Plugin name"],"description":values["Description"],
+          "version":values["Version"],"license":values["License"],"sdk":int(values["Plugin SDK version"]),
+          "min_app":values["Minimum NotepadCP version"],"max_app_exclusive":maximum,
+          "platforms":[item.strip() for item in values["Supported platforms"].split(",")],
+          "source":artifact,"size":int(values["Artifact size (bytes)"]),"sha256":values["SHA-256"]}
+    meta=validate_metadata(meta,owner)
+    owner=owner.lower()
+    digest=sha(canon({"issue":number,"owner":owner,"metadata":meta}))
+    return owner,meta,digest
 
 class Redirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
