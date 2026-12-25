@@ -26,6 +26,8 @@ IDs must be namespaced to your GitHub login (lowercase), and the GitHub Release
 repository owner must be your login. Use a numeric stable x.y.z tag and filename
 `<id>.json`. The manifest must match ID, name and version, be UTF-8 JSON, and fit
 256 KiB. The SHA-256 and size are of the exact JSON file, not an enclosing ZIP.
+Do not add an `official` field: the registry alone derives the verified-publisher
+flag from the owner-controlled namespace. Third-party submissions cannot claim it.
 Specify an allowed SPDX identifier; include the actual license and source in
 your source repository and comply with all redistribution obligations. This
 registry is reviewed, not an automatic endorsement of third-party authors.

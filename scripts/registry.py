@@ -161,9 +161,9 @@ def check_index():
     require(isinstance(index,dict) and set(index)=={"schema","plugins"} and type(index["schema"]) is int and index["schema"]==1 and isinstance(index["plugins"],list) and len(index["plugins"])<=MAX_ENTRIES,"invalid index schema")
     ids=[]
     for entry in index["plugins"]:
-        require(isinstance(entry,dict) and set(entry)==FIELDS|{"owner","status"},"unexpected registry entry fields")
+        require(isinstance(entry,dict) and set(entry)==FIELDS|{"owner","status","official"},"unexpected registry entry fields")
         owner=entry["owner"]
-        require(isinstance(owner,str) and owner==owner.lower() and entry["status"] in ("active","revoked"),"invalid owner/status")
+        require(isinstance(owner,str) and owner==owner.lower() and entry["status"] in ("active","revoked") and type(entry["official"]) is bool and entry["official"]==(owner==OWNER),"invalid owner/status")
         validate_metadata({k:entry[k] for k in FIELDS},owner)
         ids.append(entry["id"])
         path=artifact_path(entry)
@@ -174,7 +174,7 @@ def check_index():
 
 def candidate(index, owner, meta):
     old=next((p for p in index["plugins"] if p["id"]==meta["id"]),None)
-    new=meta|{"owner":owner,"status":"active"}
+    new=meta|{"owner":owner,"status":"active","official":owner==OWNER}
     if old:
         require(old["owner"]==owner,"plugin owner cannot change")
         # Keep origin repository invariant even for a newer version.

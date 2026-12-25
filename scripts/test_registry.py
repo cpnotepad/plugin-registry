@@ -38,7 +38,7 @@ class RegistryTests(unittest.TestCase):
             {"source":"https://github.com/bob/sample/releases/download/v1.0.0/alice-sample.json"},
             {"id":"notepadcp-core-themes"},{"license":"unknown"},{"version":"01.0.0"},
             {"size":r.MAX_PACKAGE+1},{"sha256":"f"*63},{"platforms":["all","linux-x86_64"]},
-            {"sdk":True},{"min_app":"1.1.0","max_app_exclusive":"1.0.0"},{"unknown":"field"},
+            {"sdk":True},{"min_app":"1.1.0","max_app_exclusive":"1.0.0"},{"unknown":"field"},{"official":True},
         ]:
             with self.subTest(changes=changes),self.assertRaises(ValueError):r.validate_metadata(meta|changes,"alice")
 
@@ -72,6 +72,22 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(r.check_index()["plugins"][0]["status"],"revoked")
             with self.assertRaises(ValueError):r.candidate(current,"alice",upgraded)
 
+    def test_official_is_registry_owned_not_submitter_metadata(self):
+        meta,data=fixture()
+        empty={"schema":1,"plugins":[]}
+        self.assertFalse(r.candidate(empty,"alice",meta)["official"])
+        with self.assertRaises(ValueError):
+            r.validate_metadata(meta|{"official":True},"alice")
+        official,artifact=fixture(owner=r.OWNER)
+        entry=r.candidate(empty,r.OWNER,official)
+        self.assertTrue(entry["official"])
+        with tempfile.TemporaryDirectory() as directory,patch.object(r,"ROOT",Path(directory)):
+            (r.ROOT/"index.json").write_bytes(r.canon(empty))
+            r.commit_candidate(empty,r.candidate(empty,"alice",meta),data)
+            current=r.check_index()
+            current["plugins"][0]["official"]=True
+            (r.ROOT/"index.json").write_bytes(r.canon(current))
+            with self.assertRaises(ValueError):r.check_index()
     def test_approval_identity_and_live_edit(self):
         meta,_=fixture()
         submitted=issue(meta);digest=r.parse_issue(submitted)[2]
