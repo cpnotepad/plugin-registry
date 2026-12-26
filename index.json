@@ -1,11 +1,11 @@
 {
   "plugins": [
     {
-      "description": "Format, minify and recursively sort JSON. Requires the marketplace-enabled 0.3.5 test build or a later editor with these JSON command capabilities. The stock v0.3.5 release is not supported. Declarative, no Wasm or native DLL.",
+      "description": "JSON formatting, tree navigation, syntax checks, schemas, data conversion and import.",
       "id": "cpnotepad-json-tools",
       "license": "MIT",
       "max_app_exclusive": null,
-      "min_app": "0.3.5",
+      "min_app": "0.3.6",
       "name": "JSON Tools",
       "official": true,
       "owner": "cpnotepad",
@@ -13,11 +13,11 @@
         "all"
       ],
       "sdk": 1,
-      "sha256": "2f3da17cef18871379998889494e9308542aae31b657f4344c488038208d69ee",
-      "size": 594,
-      "source": "https://github.com/cpnotepad/plugin-json-tools/releases/download/v1.0.0/cpnotepad-json-tools.json",
+      "sha256": "95125f7e0e213f8d8f848ad30e90041d58c94453ede9e3bbc049c6829d87a7f9",
+      "size": 5080,
+      "source": "https://github.com/cpnotepad/plugin-json-tools/releases/download/v1.1.0/cpnotepad-json-tools.json",
       "status": "active",
-      "version": "1.0.0"
+      "version": "1.1.0"
     }
   ],
   "schema": 1

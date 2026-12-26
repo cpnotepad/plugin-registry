@@ -1,0 +1,239 @@
+{
+  "format": "notepadcp-plugin",
+  "id": "cpnotepad-json-tools",
+  "name": "JSON Tools",
+  "version": "1.1.0",
+  "permissions": [
+    "commands"
+  ],
+  "commands": [
+    {
+      "id": "cpnotepad-json-tools.format",
+      "name": "Format JSON",
+      "action": {
+        "op": "json_pretty"
+      },
+      "default_shortcut": "Ctrl+Alt+Shift+P",
+      "toolbar": {
+        "light": [
+          "0000",
+          "1C38",
+          "2004",
+          "2004",
+          "27E4",
+          "2004",
+          "2004",
+          "C7C3",
+          "6006",
+          "2004",
+          "27E4",
+          "2004",
+          "2004",
+          "1008",
+          "1C38",
+          "0000"
+        ]
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.minify",
+      "name": "Minify JSON",
+      "action": {
+        "op": "json_compact"
+      },
+      "default_shortcut": "Ctrl+Alt+Shift+C"
+    },
+    {
+      "id": "cpnotepad-json-tools.sort",
+      "name": "Sort JSON keys",
+      "action": {
+        "op": "json_sort_keys"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.docs",
+      "name": "Documentation",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.path-at-caret",
+      "name": "Path to current position",
+      "action": {
+        "op": "host_tool"
+      },
+      "default_shortcut": "Ctrl+Alt+Shift+L"
+    },
+    {
+      "id": "cpnotepad-json-tools.select-fragments",
+      "name": "Select every valid JSON fragment",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.check-syntax",
+      "name": "Check JSON syntax now",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.tree",
+      "name": "JSON tree viewer",
+      "action": {
+        "op": "host_tool"
+      },
+      "default_shortcut": "Ctrl+Alt+Shift+J",
+      "toolbar": {
+        "light": [
+          "0000",
+          "7800",
+          "4800",
+          "4800",
+          "79FE",
+          "2102",
+          "3F02",
+          "2102",
+          "21FE",
+          "2000",
+          "21FE",
+          "2102",
+          "3F02",
+          "0102",
+          "01FE",
+          "0000"
+        ]
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.json-from-files",
+      "name": "Get JSON from files",
+      "action": {
+        "op": "host_tool"
+      },
+      "default_shortcut": "Ctrl+Alt+Shift+G"
+    },
+    {
+      "id": "cpnotepad-json-tools.json-from-url",
+      "name": "Get JSON from a public HTTPS API",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.sort-arrays",
+      "name": "Sort arrays",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.settings",
+      "name": "JSON Tools settings",
+      "action": {
+        "op": "host_tool"
+      },
+      "default_shortcut": "Ctrl+Alt+Shift+S"
+    },
+    {
+      "id": "cpnotepad-json-tools.schema-validate",
+      "name": "Validate against JSON Schema",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.schema-associate",
+      "name": "Associate filename with schema",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.schema-infer",
+      "name": "Generate schema from JSON",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.schema-sample",
+      "name": "Generate a sample from schema",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.run-tests",
+      "name": "Run JSON Tools self-tests",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.about",
+      "name": "About JSON Tools",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.error-history",
+      "name": "Recent syntax errors",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.yaml-export",
+      "name": "Convert JSON to YAML",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.jsonl-to-json",
+      "name": "Parse JSON Lines",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.json-to-jsonl",
+      "name": "Array to JSON Lines",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.quote",
+      "name": "Dump text as JSON string(s)",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.unquote",
+      "name": "Decode JSON string(s) to text",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.ini-tree",
+      "name": "Open tree for INI file",
+      "action": {
+        "op": "host_tool"
+      }
+    },
+    {
+      "id": "cpnotepad-json-tools.regex-results",
+      "name": "Regex search to JSON",
+      "action": {
+        "op": "host_tool"
+      }
+    }
+  ]
+}
